@@ -1733,12 +1733,20 @@ interval:
           }
           id(lune_touch_app).note_display_state(id(display_awake), id(lune_touch_lvgl).is_paused(),
                                                 lv_disp_get_inactive_time(nullptr));
+          // A CH422G write can fail on the shared I2C bus (the GT911 polls every 20 ms).
+          // Remember the state only once the write went through, and assert it again
+          // every 30 s, so a lost "off" never leaves a paused (frozen) panel lit
+          // (2026-11-27: awake=false, paused=true, backlight still on).
           static bool backlight_on = true;
+          static uint32_t backlight_applied_ms = 0;
           const bool want_on = id(display_awake);
-          if (want_on == backlight_on)
+          if (want_on == backlight_on && millis() - backlight_applied_ms < 30000)
+            return;
+          id(waveshare_panel_io).digital_write(2, want_on);
+          if (id(waveshare_panel_io).status_has_warning())
             return;
           backlight_on = want_on;
-          id(waveshare_panel_io).digital_write(2, want_on);
+          backlight_applied_ms = millis();
       - if:
           condition: lvgl.is_paused
           then:
