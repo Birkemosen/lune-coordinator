@@ -426,6 +426,37 @@ static void test_rise_not_level() {
   expect(d.planned_offset_c < sudden, "rise: a slow climb needs less than a sudden one");
 }
 
+// Wind that stays above what the floor gives (2026-11-28, Soveværelse: ESE 4.6 → 6.9 m/s
+// over the day, the loop fully open at 32 °C flow, the room falling 0.3 K/h). The same
+// steady wind as above, but the floor gives only 0.05 °C/h: the floor cannot be on it, so
+// preload starts now without a rise, by what the floor lacks.
+static void test_level_above_capacity() {
+  ForecastHour hours[FORECAST_HOURS];
+  for (size_t i = 0; i < FORECAST_HOURS; i++)
+    hours[i] = ForecastHour{2.0f, 6.0f, 278.0f, 0.0f};
+  ZoneExposure kontor{};
+  kontor.exterior_walls = WALL_WEST;
+  kontor.wind_exposure = 3.0f;
+  kontor.thermal_lead_h = 4;
+  PreloadParams params{};
+  params.indoor_ref_c = 22.0f;
+  params.scheduled_setpoint_c = 22.0f;
+  params.has_current_temp = true;
+  params.current_temp_c = 22.0f;
+  params.max_offset_c = 1.5f;
+  params.floor_lag_h = 1.7f;
+  params.thermal_samples = 12;
+  params.learned_cool_loss_c_per_h = 0.12f;
+  params.learned_heat_gain_c_per_h = 0.30f;
+  PreloadDecision d = compute_zone_preload(hours, FORECAST_HOURS, 9, kontor, params);
+  printf("      level: loss %.2f, capacity 0.42 → %.2f\n", room_loss_c_per_h(hours[9], kontor, params), d.offset_c);
+  expect(near(d.offset_c, 0.0f), "level: steady wind the floor can give → no preload");
+  params.learned_heat_gain_c_per_h = 0.05f;
+  d = compute_zone_preload(hours, FORECAST_HOURS, 9, kontor, params);
+  printf("      level: capacity 0.17 → %.2f (planned %.2f) from +%u to +%u h, peak %d\n", d.offset_c, d.planned_offset_c, d.preload_start_h, d.preload_end_h, d.peak_in_h);
+  expect(d.offset_c >= 0.3f && d.preload_start_h == 0, "level: steady wind above the floor's capacity → preload now");
+}
+
 int main() {
   test_wind_alignment();
   test_zone_hour_load();
@@ -440,6 +471,7 @@ int main() {
   test_inverted_wind_direction();
   test_evening_episode();
   test_rise_not_level();
+  test_level_above_capacity();
 
   if (g_failures > 0) {
     printf("%d test(s) FAILED.\n", g_failures);

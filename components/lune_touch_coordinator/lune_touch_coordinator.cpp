@@ -3839,6 +3839,7 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   bool has_cold_fc = false, has_lag_fc = false;
   // Their loops held fully open by V6 (odin_comfort.h loop_saturated).
   bool cold_saturated = false, lag_saturated = false;
+  bool cold_falling = false;   // the cold room's loops still cooling (ZoneHistory rate)
   float normal_price = NAN;
   int charge_need_in_h = -1;
   // Price k hours from now, so a lift leaves the dearest hours alone (NAN: unknown).
@@ -3906,6 +3907,13 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
       return d.any_fresh && lune_touch_odin::loop_saturated(d.opening_ratio, d.saturated_s);
     };
     cold_saturated = saturated(coldest_room_id_);
+    for (size_t i = 0; i < model_.zone_count() && coldest_room_id_[0] != '\0'; i++) {
+      const auto *z = model_.zone(i);
+      const auto *h = model_.zone_history(i);
+      if (z != nullptr && h != nullptr && z->enabled && std::strcmp(z->room_id, coldest_room_id_) == 0 &&
+          h->has_delta && h->last_delta_c_per_h < -0.05f)
+        cold_falling = true;
+    }
     lag_saturated = saturated(strategy.driver_room_id);
     warmups = room_warmups_;
     for (size_t i = 0; i < lune_touch_odin::WARMUP_N; i++) {
@@ -3959,7 +3967,12 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   // A cold-room call lifts by what the house and the room need (cold_call_lift_c), from
   // this hour when the room is well behind (COLD_URGENT_BANDS), else from the cheapest
   // start within a few hours (cold_call_start_in_h).
-  const bool urgent = cold_call && std::isfinite(coldest) && coldest >= lune_touch_odin::COLD_URGENT_BANDS * COMFORT_BAND_C;
+  // A room whose loop is fully open and still cooling heats from now as well: waiting for
+  // cheaper hours only lets it fall further, since its floor cannot catch up later
+  // (2026-11-28: Soveværelse 1.1 K behind at 15:30, 100 % open, waited for cheap hours
+  // while falling to 19.5 by 19:00, three bands behind).
+  const bool urgent = cold_call && ((std::isfinite(coldest) && coldest >= lune_touch_odin::COLD_URGENT_BANDS * COMFORT_BAND_C) ||
+                                    (cold_saturated && cold_falling));
   // The planner has a forecast for the room: lift only by what the forecast still lacks
   // (none when sun or the plan's own heat gets it back), times the room's share of the
   // house (odin_comfort.h share_lift_c), also when urgent; urgent only heats from now.
