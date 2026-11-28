@@ -409,6 +409,14 @@ int main() {
     // A small room a little short: at least the minimum lift, never above the maximum.
     assert(std::fabs(share_lift_c(21.4f, 21.5f, 0.2f, 0.05f, p) - p.min_lift_c) < 1e-4f);
     assert(std::fabs(share_lift_c(23.5f, 21.5f, 2.0f, 1.0f, p) - p.max_lift_c) < 1e-4f);
+    // A loop V6 holds fully open for half an hour is saturated: no forecast × share, the
+    // room's own deficit (28 Nov 2026: Stue Repo group 1.75 K behind, house 0.23 above its
+    // floor, forecast lack 0 → 0.3 K; by the deficit 1.48 K).
+    assert(loop_saturated(1.0f, 2400));
+    assert(loop_saturated(0.95f, SATURATED_MIN_S));
+    assert(!loop_saturated(1.0f, SATURATED_MIN_S - 1));
+    assert(!loop_saturated(0.9f, 2400));
+    assert(std::fabs(cold_call_lift_c(21.84f, 21.61f, 1.75f, 0.5f, p) - 1.48f) < 1e-3f);
     float eve[24];
     for (int k = 0; k < 24; k++) eve[k] = 0.30f;
     eve[0] = 0.43f; eve[1] = 0.39f; eve[2] = 0.33f;

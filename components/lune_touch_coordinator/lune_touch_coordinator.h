@@ -1210,6 +1210,7 @@ class LuneTouchCoordinator : public esphome::Component {
     float share{NAN};
     float lift_c{NAN};
     bool on_odin{false};
+    bool saturated{false};  ///< the room's loop is fully open: lifted by its deficit, not the forecast
   };
   LiftForecastDiag lift_fc_diag_{};
   OdinControlState odin_control_{};

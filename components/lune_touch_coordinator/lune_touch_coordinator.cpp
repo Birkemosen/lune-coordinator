@@ -3837,6 +3837,8 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   // The lagging rooms' forecasts (planner_rooms_): the cold room's and the driver's.
   RoomOutlook cold_fc{}, lag_fc{};
   bool has_cold_fc = false, has_lag_fc = false;
+  // Their loops held fully open by V6 (odin_comfort.h loop_saturated).
+  bool cold_saturated = false, lag_saturated = false;
   float normal_price = NAN;
   int charge_need_in_h = -1;
   // Price k hours from now, so a lift leaves the dearest hours alone (NAN: unknown).
@@ -3899,6 +3901,12 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
       lag_fc = *o;
       has_lag_fc = true;
     }
+    const auto saturated = [this](const char *room_id) {
+      const auto d = model_.room_heat_demand(room_id);
+      return d.any_fresh && lune_touch_odin::loop_saturated(d.opening_ratio, d.saturated_s);
+    };
+    cold_saturated = saturated(coldest_room_id_);
+    lag_saturated = saturated(strategy.driver_room_id);
     warmups = room_warmups_;
     for (size_t i = 0; i < lune_touch_odin::WARMUP_N; i++) {
       if (!warmups.w[i].active())
@@ -3958,6 +3966,8 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   // Without a forecast, the full cold-call lift as before. (22–23 Nov 2026: Laura 1.5 °C
   // behind with its loop fully open got the full 1.4 K for 3 h; Odin planned 7.5 kW and
   // the house took 69 kWh overnight while Laura rose 0.4 °C.)
+  // A room whose loop is fully open gets no share of more heat, only a warmer flow: it
+  // lifts by its deficit as without a forecast (loop_saturated).
   const int lag_len = lune_touch_odin::lag_end_in_h(lag_floor_h);
   LiftForecastDiag diag{};
   lune_touch_odin::Lift lag{};
@@ -3966,7 +3976,8 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     std::strncpy(diag.room_id, cold_fc.id, sizeof(diag.room_id) - 1);
     diag.has_forecast = has_cold_fc;
     diag.on_odin = has_cold_fc && cold_fc.on_odin;
-    if (has_cold_fc) {
+    diag.saturated = cold_saturated;
+    if (has_cold_fc && !cold_saturated) {
       const float lack = lune_touch_odin::forecast_shortfall_c(cold_fc.expected, 24, lag_len + lune_touch_odin::COLD_DEFER_MAX_H,
                                                               cold_fc.target_c, COMFORT_BAND_C);
       const float s = lune_touch_odin::share_lift_c(house_c, band_floor_c, lack, cold_fc.share, params);
@@ -3988,12 +3999,13 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
       lag.floor_share = 1.0f;
   } else if (held > 0.0f) {
     // A lagging room the forecast already sees back in its band needs no lift.
-    const float lack = has_lag_fc ? lune_touch_odin::forecast_shortfall_c(lag_fc.expected, 24, lag_len,
+    const float lack = has_lag_fc && !lag_saturated ? lune_touch_odin::forecast_shortfall_c(lag_fc.expected, 24, lag_len,
                                                                           lag_fc.target_c, COMFORT_BAND_C)
                                   : NAN;
     std::strncpy(diag.room_id, lag_fc.id, sizeof(diag.room_id) - 1);
     diag.has_forecast = has_lag_fc;
     diag.on_odin = has_lag_fc && lag_fc.on_odin;
+    diag.saturated = lag_saturated;
     diag.lack_c = lack;
     diag.share = lag_fc.share;
     diag.lift_c = lack == 0.0f ? 0.0f : held;
@@ -16993,7 +17005,7 @@ void LuneTouchCoordinator::write_heat_source_control_json(char *buffer, size_t c
       buffer, capacity,
       "{\"demand\":{\"route\":\"%s\",\"held_c\":%.2f,\"target_uplift_c\":%.2f,"
       "\"cold_room_call\":%s,\"coldest_deficit_c\":%.2f,\"coldest_room\":\"%s\","
-      "\"forecast\":{\"room\":\"%s\",\"available\":%s,\"plan\":\"%s\",\"lack_c\":%s,\"share\":%s,\"lift_c\":%s}},"
+      "\"forecast\":{\"room\":\"%s\",\"available\":%s,\"plan\":\"%s\",\"lack_c\":%s,\"share\":%s,\"lift_c\":%s,\"saturated\":%s}},"
       "\"odin\":{\"enabled\":%s,\"max_lift_c\":%.1f,"
       "\"sync\":{\"enabled\":%s,\"band_c\":%.1f,\"below_c\":%.1f,\"above_c\":%.1f,\"target_c\":%s},"
       "\"forwarder_entity\":\"%s\",\"status\":\"%s\","
@@ -17013,6 +17025,7 @@ void LuneTouchCoordinator::write_heat_source_control_json(char *buffer, size_t c
       "\"last_target_c\":%s,\"last_heat_request\":%s,\"last_curve_offset_c\":%s,\"status\":\"%s\"}}",
       route, static_cast<double>(held), static_cast<double>(uplift), cold_call ? "true" : "false",
       static_cast<double>(coldest), cold_id, fc_id, fd.has_forecast ? "true" : "false", fd.on_odin ? "odin" : "touch", fc_lack, fc_share, fc_lift,
+      fd.saturated ? "true" : "false",
       c.enabled ? "true" : "false", static_cast<double>(std::clamp(weather_max_boost_c_, 0.0f, 3.0f)),
       c.sync_enabled ? "true" : "false",
       static_cast<double>(std::max(c.sync_below_c, c.sync_above_c)), static_cast<double>(c.sync_below_c),

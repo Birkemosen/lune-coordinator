@@ -482,6 +482,18 @@ inline float share_lift_c(float house_c, float band_floor_c, float shortfall_c, 
   return std::clamp(above + s * shortfall_c, p.min_lift_c, p.max_lift_c);
 }
 
+/// A loop V6 has held fully open for half an hour takes no more water: the room's forecast,
+/// which shares the house's heat out to the open loops, then promises more than reaches
+/// it, and only a warmer flow helps. A lagging room on such a loop lifts by its own
+/// deficit (cold_call_lift_c / the held demand), not by forecast × share (night to 28 Nov
+/// 2026: Stue at 100 % from 20 to 07, forecast lack 0, lift 0.3 K; Stue 21.4 → 20.3 while
+/// the flow stayed at 29–34 °C of Asgard's 37).
+static constexpr float SATURATED_OPENING = 0.95f;
+static constexpr uint32_t SATURATED_MIN_S = 1800;
+inline bool loop_saturated(float opening_ratio, uint32_t saturated_s) {
+  return opening_ratio >= SATURATED_OPENING && saturated_s >= SATURATED_MIN_S;
+}
+
 /// When a cold-room call that is not urgent starts: the hour s in 0..max_defer_h whose
 /// `len` hours cost least on average, each hour of waiting counted `penalty_per_h` dearer
 /// (the room stays behind meanwhile). 0 when a price in the span is unknown.
