@@ -6472,6 +6472,8 @@ bool LuneTouchCoordinator::ingest_v6_zones_(size_t node_index, const char *body,
     }
     if (!zone["floor_lag_h"].isNull())
       model_.update_zone_floor_lag(node_index, zone_index, zone["floor_lag_h"] | 0.0f);
+    if (!zone["temp_source"].isNull())
+      model_.update_zone_temp_source(node_index, zone_index, zone["temp_source"] | "");
     if (fields.has_heat_demand) {
       model_.update_zone_heat_demand(
           node_index, zone_index, fields.demand_state, fields.opening_ratio, fields.saturated_s,
@@ -13042,6 +13044,101 @@ std::string LuneTouchCoordinator::display_selected_room_text() const {
   (void) comfort_index;
   give_state_lock_();
   return buffer;
+}
+
+bool LuneTouchCoordinator::display_selected_room_history(float *temp, float *target, size_t n,
+                                                         uint8_t *now_hour) const {
+  if (temp == nullptr || target == nullptr || n == 0 || n > 48 || time_ == nullptr)
+    return false;
+  const auto now = time_->now();
+  if (!now.is_valid())
+    return false;
+  int16_t t[48], sp[48];
+  uint8_t v[48];
+  bool ok = false;
+  if (take_state_lock_(50)) {
+    for (size_t i = 0; i < model_.zone_count() && !ok; i++) {
+      const auto *z = model_.zone(i);
+      if (z == nullptr || !z->enabled || z->node_index != display_selected_node_index_ ||
+          z->zone_index != display_selected_zone_index_ || z->room_id[0] == '\0')
+        continue;
+      ok = room_history_.series(z->room_id, static_cast<uint32_t>(now.timestamp), n, t, sp, v);
+    }
+    give_state_lock_();
+  }
+  if (!ok)
+    return false;
+  for (size_t i = 0; i < n; i++) {
+    temp[i] = t[i] == room_history::NONE ? NAN : static_cast<float>(t[i]) / 10.0f;
+    target[i] = sp[i] == room_history::NONE ? NAN : static_cast<float>(sp[i]) / 10.0f;
+  }
+  if (now_hour != nullptr)
+    *now_hour = static_cast<uint8_t>(now.hour);
+  return true;
+}
+
+std::string LuneTouchCoordinator::display_selected_room_preload_text(bool *active) const {
+  if (active != nullptr)
+    *active = false;
+  int today = 0;
+  uint16_t minute = 0;
+  const bool clock_ok = local_today_(&today, &minute);
+  if (!take_state_lock_(50))
+    return "—";
+  const char *room_id = nullptr;
+  for (size_t i = 0; i < model_.zone_count() && room_id == nullptr; i++) {
+    const auto *z = model_.zone(i);
+    if (z != nullptr && z->enabled && z->node_index == display_selected_node_index_ &&
+        z->zone_index == display_selected_zone_index_)
+      room_id = z->room_id;
+  }
+  char buf[24];
+  std::snprintf(buf, sizeof(buf), "Ingen");
+  for (size_t i = 0; i < forecast_decision_count_ && room_id != nullptr && room_id[0] != '\0'; i++) {
+    const auto &d = forecast_decisions_[i];
+    if (std::strcmp(d.room_id, room_id) != 0)
+      continue;
+    if (d.active && d.offset_c > 0.01f) {
+      std::snprintf(buf, sizeof(buf), "+%.1f °C", static_cast<double>(d.offset_c));
+      for (char *p = buf; *p; ++p) if (*p == '.') *p = ',';
+      if (active != nullptr)
+        *active = true;
+    } else if (d.planned_offset_c > 0.01f && d.preload_end_h > d.preload_start_h && clock_ok) {
+      std::snprintf(buf, sizeof(buf), "Kl. %02u", static_cast<unsigned>((minute / 60 + d.preload_start_h) % 24));
+    }
+    break;
+  }
+  give_state_lock_();
+  return buf;
+}
+
+std::string LuneTouchCoordinator::display_selected_zone_sensor_text(bool *lost) const {
+  if (lost != nullptr)
+    *lost = false;
+  if (!take_state_lock_(50))
+    return "—";
+  const char *text = "—";
+  for (size_t i = 0; i < model_.zone_count(); i++) {
+    const auto *z = model_.zone(i);
+    const auto *live = model_.zone_live(i);
+    if (z == nullptr || live == nullptr || !z->enabled || z->node_index != display_selected_node_index_ ||
+        z->zone_index != display_selected_zone_index_)
+      continue;
+    if (live->temp_source != 0 && !live->fresh) {
+      text = "Mistet";
+      if (lost != nullptr)
+        *lost = true;
+    } else if (live->temp_source == 'B') {
+      text = "BLE";
+    } else if (live->temp_source == 'E') {
+      text = "Wi-Fi";
+    } else if (live->temp_source == 'L') {
+      text = "Kabel";
+    }
+    break;
+  }
+  give_state_lock_();
+  return text;
 }
 
 std::string LuneTouchCoordinator::display_selected_room_name() const {

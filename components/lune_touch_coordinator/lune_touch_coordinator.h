@@ -668,6 +668,16 @@ class LuneTouchCoordinator : public esphome::Component {
   std::string display_problem_text() const;
   std::string display_selected_room_text() const;
   std::string display_selected_room_name() const;
+  /// The selected zone's room over the last 24 h from room_history_: n = 25 hourly points,
+  /// the last the hour in progress, in °C (NAN where missing). `now_hour` is the local
+  /// hour of the last point. False without a clock or history.
+  bool display_selected_room_history(float *temp, float *target, size_t n, uint8_t *now_hour) const;
+  /// Touch's weather preload for the selected room: «+0,8 °C» while active, «Kl. 03» when
+  /// planned, else «Ingen». `active` is set while it runs.
+  std::string display_selected_room_preload_text(bool *active) const;
+  /// The selected zone's temperature source on V6: «BLE», «Wi-Fi», «Kabel»; «Mistet» when
+  /// V6 has no fresh reading (`lost`), «—» unknown.
+  std::string display_selected_zone_sensor_text(bool *lost) const;
   std::string display_zone_detail_meta_text() const;
   std::string display_wifi_text() const;
   uint32_t display_wifi_color() const;

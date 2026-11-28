@@ -448,12 +448,23 @@ obj:
               text_font: lds_font_sm
               bg_opa: 0%
           - label:
-              id: page_zone_chart_legend
+              id: page_zone_chart_legend_temp
               x: 250
               y: 18
-              width: 148
+              width: 80
               height: 28
-              text: "– temp  - - mål"
+              text: "— temp"
+              text_color: ${lds_fg}
+              text_font: lds_font_xs
+              text_align: RIGHT
+              bg_opa: 0%
+          - label:
+              id: page_zone_chart_legend
+              x: 334
+              y: 18
+              width: 64
+              height: 28
+              text: "— mål"
               text_color: ${lds_muted}
               text_font: lds_font_xs
               text_align: RIGHT
@@ -470,11 +481,102 @@ obj:
               radius: 8
               pad_all: 0
               clickable: false
+              scrollable: false
+              # Plot area x 44..364, y 10..112 (zone_page_update draws into it); the
+              # lines are figures, every text is a label (DESIGN.md 13.8).
               widgets:
+                - line:
+                    id: page_zone_line_target
+                    x: 0
+                    y: 0
+                    points:
+                      - 44, 112
+                      - 364, 112
+                    line_width: 1
+                    line_color: ${lds_muted}
+                    line_rounded: false
+                - line:
+                    id: page_zone_line_temp
+                    x: 0
+                    y: 0
+                    points:
+                      - 44, 112
+                      - 364, 112
+                    line_width: 2
+                    line_color: ${lds_fg}
+                    line_rounded: true
                 - label:
-                    align: CENTER
-                    text: "−24 t · −12 t · nu"
+                    id: page_zone_chart_ymax
+                    x: 6
+                    y: 2
+                    width: 36
+                    height: 20
+                    text: "—"
                     text_color: ${lds_faint}
+                    text_font: lds_font_xs
+                    text_align: LEFT
+                    bg_opa: 0%
+                - label:
+                    id: page_zone_chart_ymin
+                    x: 6
+                    y: 102
+                    width: 36
+                    height: 20
+                    text: "—"
+                    text_color: ${lds_faint}
+                    text_font: lds_font_xs
+                    text_align: LEFT
+                    bg_opa: 0%
+                - label:
+                    id: page_zone_chart_x0
+                    x: 44
+                    y: 122
+                    width: 56
+                    height: 20
+                    text: ""
+                    text_color: ${lds_faint}
+                    text_font: lds_font_xs
+                    text_align: LEFT
+                    bg_opa: 0%
+                - label:
+                    id: page_zone_chart_x1
+                    x: 124
+                    y: 122
+                    width: 56
+                    height: 20
+                    text: ""
+                    text_color: ${lds_faint}
+                    text_font: lds_font_xs
+                    text_align: LEFT
+                    bg_opa: 0%
+                - label:
+                    id: page_zone_chart_x2
+                    x: 204
+                    y: 122
+                    width: 56
+                    height: 20
+                    text: ""
+                    text_color: ${lds_faint}
+                    text_font: lds_font_xs
+                    text_align: LEFT
+                    bg_opa: 0%
+                - label:
+                    id: page_zone_chart_xnow
+                    x: 316
+                    y: 122
+                    width: 52
+                    height: 20
+                    text: "nu"
+                    text_color: ${lds_faint}
+                    text_font: lds_font_xs
+                    text_align: RIGHT
+                    bg_opa: 0%
+                - label:
+                    id: page_zone_chart_empty
+                    align: CENTER
+                    hidden: true
+                    text: "Ingen historik endnu"
+                    text_color: ${lds_muted}
                     text_font: lds_font_xs
           - label:
               x: 22

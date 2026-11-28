@@ -1647,6 +1647,16 @@ bool HouseModel::update_zone_floor_lag(size_t node_index, size_t zone_index, flo
   return true;
 }
 
+bool HouseModel::update_zone_temp_source(size_t node_index, size_t zone_index, const char *temp_source) {
+  const size_t i = find_binding_index_(node_index, zone_index);
+  if (i >= zone_count_ || !zones_[i].enabled)
+    return false;
+  // V6 sends BLE / BLE_SENSOR, EXTERNAL, LOCAL / LOCAL_PROBE.
+  const char c = temp_source != nullptr ? temp_source[0] : '\0';
+  live_[i].temp_source = (c == 'B' || c == 'b') ? 'B' : (c == 'E' || c == 'e') ? 'E' : (c == 'L' || c == 'l') ? 'L' : 0;
+  return true;
+}
+
 bool HouseModel::update_zone_group_membership(size_t node_index, size_t zone_index,
                                               uint8_t group_primary_zone_1based, uint8_t members_mask,
                                               bool is_primary) {

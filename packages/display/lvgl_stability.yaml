@@ -860,6 +860,7 @@ text_sensor:
                 lv_obj_clear_flag(id(page_zone_fault_box), LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_y(id(page_zone_chart_title), 150);
                 lv_obj_set_y(id(page_zone_chart_legend), 150);
+                lv_obj_set_y(id(page_zone_chart_legend_temp), 150);
                 lv_obj_set_y(id(page_zone_chart), 184);
               } else {
                 lv_obj_set_style_bg_color(id(page_zone_badge), lv_color_hex(${lds_heat_fill}), LV_PART_MAIN);
@@ -868,6 +869,7 @@ text_sensor:
                 lv_obj_add_flag(id(page_zone_fault_box), LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_y(id(page_zone_chart_title), 18);
                 lv_obj_set_y(id(page_zone_chart_legend), 18);
+                lv_obj_set_y(id(page_zone_chart_legend_temp), 18);
                 lv_obj_set_y(id(page_zone_chart), 52);
               }
 
@@ -933,9 +935,88 @@ text_sensor:
               for (char &ch : ret) if (ch == '.') ch = ',';
               set_label(id(page_zone_return), ret.empty() || ret == "--.-" ? "--,- °C" : (ret + " °C"));
 
-              // TODO(trin3): preload + sensor binders
-              set_label(id(page_zone_preload), "--,- °C");
-              set_label(id(page_zone_sensor), "--");
+              // 24 h graph (DESIGN.md 13.8): the room's hourly means from Touch's room
+              // history, the hour in progress last; plot area x 44..364, y 10..112.
+              {
+                static lv_point_precise_t temp_pts[25];
+                static lv_point_precise_t target_pts[50];
+                float th[25], gh[25];
+                uint8_t now_h = 0;
+                const bool hist = id(lune_touch_app).display_selected_room_history(th, gh, 25, &now_h);
+                float lo = INFINITY, hi = -INFINITY;
+                int nt = 0;
+                for (int i = 0; hist && i < 25; i++) {
+                  if (std::isfinite(th[i])) { lo = std::min(lo, th[i]); hi = std::max(hi, th[i]); nt++; }
+                  if (std::isfinite(gh[i])) { lo = std::min(lo, gh[i]); hi = std::max(hi, gh[i]); }
+                }
+                lv_obj_t *figs[8] = {id(page_zone_line_temp)->obj, id(page_zone_line_target)->obj,
+                                     id(page_zone_chart_ymax), id(page_zone_chart_ymin),
+                                     id(page_zone_chart_x0), id(page_zone_chart_x1),
+                                     id(page_zone_chart_x2), id(page_zone_chart_xnow)};
+                if (!hist || nt < 2) {
+                  for (lv_obj_t *o : figs) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+                  lv_obj_clear_flag(id(page_zone_chart_empty), LV_OBJ_FLAG_HIDDEN);
+                } else {
+                  lv_obj_add_flag(id(page_zone_chart_empty), LV_OBJ_FLAG_HIDDEN);
+                  for (lv_obj_t *o : figs) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+                  // Whole degrees, at least 3 °C.
+                  lo = std::floor(lo);
+                  hi = std::ceil(hi);
+                  if (hi - lo < 3.0f) {
+                    lo = std::floor((lo + hi) / 2.0f - 1.5f);
+                    hi = lo + 3.0f;
+                  }
+                  auto px = [](int i) { return static_cast<lv_value_precise_t>(44 + (320 * i) / 24); };
+                  auto py = [&](float c) {
+                    return static_cast<lv_value_precise_t>(std::lround(112.0f - 102.0f * (c - lo) / (hi - lo)));
+                  };
+                  uint32_t n = 0;
+                  for (int i = 0; i < 25; i++)
+                    if (std::isfinite(th[i])) temp_pts[n++] = {px(i), py(th[i])};
+                  lv_line_set_points(id(page_zone_line_temp)->obj, temp_pts, n);
+                  // Target as a staircase: hold each value until the next hour's.
+                  uint32_t m = 0;
+                  float prev = NAN;
+                  for (int i = 0; i < 25; i++) {
+                    if (!std::isfinite(gh[i])) continue;
+                    if (std::isfinite(prev) && gh[i] != prev) target_pts[m++] = {px(i), py(prev)};
+                    target_pts[m++] = {px(i), py(gh[i])};
+                    prev = gh[i];
+                  }
+                  if (m >= 2)
+                    lv_line_set_points(id(page_zone_line_target)->obj, target_pts, m);
+                  else
+                    lv_obj_add_flag(id(page_zone_line_target)->obj, LV_OBJ_FLAG_HIDDEN);
+                  char ybuf[12];
+                  std::snprintf(ybuf, sizeof(ybuf), "%.0f°", hi);
+                  set_label(id(page_zone_chart_ymax), ybuf);
+                  std::snprintf(ybuf, sizeof(ybuf), "%.0f°", lo);
+                  set_label(id(page_zone_chart_ymin), ybuf);
+                  // Clock times every 6 h, clear of «nu» at the right.
+                  lv_obj_t *xs[3] = {id(page_zone_chart_x0), id(page_zone_chart_x1), id(page_zone_chart_x2)};
+                  int k = 0;
+                  for (int i = 1; i <= 20 && k < 3; i++) {
+                    const int h = ((now_h - (24 - i)) % 24 + 24) % 24;
+                    if (h % 6 != 0) continue;
+                    char xbuf[8];
+                    std::snprintf(xbuf, sizeof(xbuf), "%02d", h);
+                    set_label(xs[k], xbuf);
+                    lv_obj_set_x(xs[k], static_cast<int32_t>(px(i)) - 28);
+                    lv_obj_set_style_text_align(xs[k], LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+                    k++;
+                  }
+                  for (; k < 3; k++) lv_obj_add_flag(xs[k], LV_OBJ_FLAG_HIDDEN);
+                }
+              }
+
+              bool preload_on = false;
+              set_label(id(page_zone_preload), id(lune_touch_app).display_selected_room_preload_text(&preload_on));
+              lv_obj_set_style_text_color(id(page_zone_preload),
+                  lv_color_hex(preload_on ? ${lds_info} : ${lds_muted}), LV_PART_MAIN);
+              bool sensor_lost = false;
+              set_label(id(page_zone_sensor), id(lune_touch_app).display_selected_zone_sensor_text(&sensor_lost));
+              lv_obj_set_style_text_color(id(page_zone_sensor),
+                  lv_color_hex(sensor_lost ? ${lds_warn} : ${lds_fg}), LV_PART_MAIN);
 
               // Zone active visual (no enable API yet)
               const bool active = (st != 1 && st != 0);

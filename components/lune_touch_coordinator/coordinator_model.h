@@ -240,6 +240,8 @@ struct ZoneLiveState {
   bool heat_demand_fresh{false};
   // Runtime-only floor response time from V6 (learned, else its build prior); 0 = unknown.
   float floor_lag_h{0.0f};
+  // Runtime-only V6 temperature source: 'B' BLE, 'E' external (Wi-Fi), 'L' local probe, 0 = unknown.
+  char temp_source{0};
 };
 
 struct NodeHeatDemand {
@@ -720,6 +722,7 @@ class HouseModel {
   static constexpr uint32_t SETPOINT_ECHO_MS = 90000;
   // Apply V6 group membership for a zone binding. Secondary members are detached from rooms.
   bool update_zone_floor_lag(size_t node_index, size_t zone_index, float floor_lag_h);
+  bool update_zone_temp_source(size_t node_index, size_t zone_index, const char *temp_source);
   bool update_zone_group_membership(size_t node_index, size_t zone_index,
                                     uint8_t group_primary_zone_1based, uint8_t members_mask,
                                     bool is_primary);
