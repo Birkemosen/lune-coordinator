@@ -1,0 +1,42 @@
+# «Vejret de næste 24 timer» (LDS 13.3): eight cells every 3 hours between the house row
+# and the manifold rows; shown only with at most 2 rows and a forecast.
+obj:
+  id: page_home_fx
+  hidden: true
+  x: 16
+  y: 178
+  width: 992
+  height: 66
+  bg_color: ${lds_card}
+  bg_opa: COVER
+  border_width: 0
+  radius: 20
+  pad_all: 0
+  shadow_width: 0
+  scrollable: false
+  clickable: false
+  widgets:
+    - !include
+        file: overview_forecast_hour.yaml
+        vars: {index: 0, x: 0, first: true}
+    - !include
+        file: overview_forecast_hour.yaml
+        vars: {index: 1, x: 124, first: false}
+    - !include
+        file: overview_forecast_hour.yaml
+        vars: {index: 2, x: 248, first: false}
+    - !include
+        file: overview_forecast_hour.yaml
+        vars: {index: 3, x: 372, first: false}
+    - !include
+        file: overview_forecast_hour.yaml
+        vars: {index: 4, x: 496, first: false}
+    - !include
+        file: overview_forecast_hour.yaml
+        vars: {index: 5, x: 620, first: false}
+    - !include
+        file: overview_forecast_hour.yaml
+        vars: {index: 6, x: 744, first: false}
+    - !include
+        file: overview_forecast_hour.yaml
+        vars: {index: 7, x: 868, first: false}

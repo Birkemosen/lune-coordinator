@@ -687,6 +687,8 @@ class LuneTouchCoordinator : public esphome::Component {
   // Overview zone tile: 0=empty, 1=off, 2=idle, 3=calling, 4=fault.
   uint8_t display_zone_overview_state(uint8_t node_index, uint8_t zone_index) const;
   uint8_t display_visible_node_count() const;
+  // Model node index for overview row (0xFF = none); sensor-only V6s are skipped.
+  uint8_t display_overview_node(uint8_t row) const;
   uint8_t display_selected_zone_ordinal() const;
   bool display_step_selected_zone(int8_t delta);
   bool display_select_controller(uint8_t node_index);
@@ -876,6 +878,7 @@ class LuneTouchCoordinator : public esphome::Component {
   void make_node_id_(const char *hostname, const char *fallback_ip, char *out, size_t out_len) const;
   bool take_state_lock_(uint32_t timeout_ms = 100) const;
   void give_state_lock_() const;
+  uint8_t overview_node_locked_(uint8_t row, uint8_t *count) const;
   static void poll_task_func_(void *arg);
   static void forecast_task_func_(void *arg);
   static void odin_task_func_(void *arg);

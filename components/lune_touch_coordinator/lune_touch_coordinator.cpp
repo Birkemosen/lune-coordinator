@@ -12833,7 +12833,7 @@ std::string LuneTouchCoordinator::display_forecast_hour_wind(uint8_t index) cons
   give_state_lock_();
   if (!ok)
     return "--";
-  static const char *kPoints[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+  static const char *kPoints[] = {"N", "NØ", "Ø", "SØ", "S", "SV", "V", "NV"};
   const char *dir = "--";
   if (std::isfinite(hour.wind_dir_deg)) {
     float wrapped = std::fmod(hour.wind_dir_deg, 360.0f);
@@ -13338,12 +13338,47 @@ uint8_t LuneTouchCoordinator::display_zone_overview_state(uint8_t node_index,
   return 2;
 }
 
+// Overview rows: only V6s with imported zones (a sensor-only V6 gets no row); all of them
+// while none has zones yet. Row r maps to the r-th such node.
+uint8_t LuneTouchCoordinator::overview_node_locked_(uint8_t row, uint8_t *count) const {
+  bool has_zones[8]{};
+  bool any = false;
+  const size_t nodes = std::min<size_t>(8, model_.node_count());
+  for (size_t i = 0; i < model_.zone_count(); i++) {
+    const auto *zone = model_.zone(i);
+    if (zone != nullptr && zone->node_index < nodes) {
+      has_zones[zone->node_index] = true;
+      any = true;
+    }
+  }
+  uint8_t seen = 0, found = 0xFF;
+  for (size_t n = 0; n < nodes; n++) {
+    if (model_.node(n) == nullptr || (any && !has_zones[n]))
+      continue;
+    if (seen == row)
+      found = static_cast<uint8_t>(n);
+    seen++;
+  }
+  if (count != nullptr)
+    *count = std::min<uint8_t>(4, seen);
+  return found;
+}
+
 uint8_t LuneTouchCoordinator::display_visible_node_count() const {
   if (!take_state_lock_(50))
     return 0;
-  const uint8_t count = static_cast<uint8_t>(std::min<size_t>(4, model_.node_count()));
+  uint8_t count = 0;
+  overview_node_locked_(0, &count);
   give_state_lock_();
   return count;
+}
+
+uint8_t LuneTouchCoordinator::display_overview_node(uint8_t row) const {
+  if (!take_state_lock_(50))
+    return 0xFF;
+  const uint8_t node = overview_node_locked_(row, nullptr);
+  give_state_lock_();
+  return node;
 }
 
 uint8_t LuneTouchCoordinator::display_selected_zone_ordinal() const {
