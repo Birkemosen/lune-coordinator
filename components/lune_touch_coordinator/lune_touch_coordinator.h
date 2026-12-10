@@ -668,6 +668,16 @@ class LuneTouchCoordinator : public esphome::Component {
   std::string display_problem_text() const;
   std::string display_selected_room_text() const;
   std::string display_selected_room_name() const;
+  /// The selected zone's room over the last 24 h from room_history_: n = 25 hourly points,
+  /// the last the hour in progress, in °C (NAN where missing). `now_hour` is the local
+  /// hour of the last point. False without a clock or history.
+  bool display_selected_room_history(float *temp, float *target, size_t n, uint8_t *now_hour) const;
+  /// Touch's weather preload for the selected room: «+0,8 °C» while active, «Kl. 03» when
+  /// planned, else «Ingen». `active` is set while it runs.
+  std::string display_selected_room_preload_text(bool *active) const;
+  /// The selected zone's temperature source on V6: «BLE», «Wi-Fi», «Kabel»; «Mistet» when
+  /// V6 has no fresh reading (`lost`), «—» unknown.
+  std::string display_selected_zone_sensor_text(bool *lost) const;
   std::string display_zone_detail_meta_text() const;
   std::string display_wifi_text() const;
   uint32_t display_wifi_color() const;
@@ -677,6 +687,8 @@ class LuneTouchCoordinator : public esphome::Component {
   // Overview zone tile: 0=empty, 1=off, 2=idle, 3=calling, 4=fault.
   uint8_t display_zone_overview_state(uint8_t node_index, uint8_t zone_index) const;
   uint8_t display_visible_node_count() const;
+  // Model node index for overview row (0xFF = none); sensor-only V6s are skipped.
+  uint8_t display_overview_node(uint8_t row) const;
   uint8_t display_selected_zone_ordinal() const;
   bool display_step_selected_zone(int8_t delta);
   bool display_select_controller(uint8_t node_index);
@@ -866,6 +878,7 @@ class LuneTouchCoordinator : public esphome::Component {
   void make_node_id_(const char *hostname, const char *fallback_ip, char *out, size_t out_len) const;
   bool take_state_lock_(uint32_t timeout_ms = 100) const;
   void give_state_lock_() const;
+  uint8_t overview_node_locked_(uint8_t row, uint8_t *count) const;
   static void poll_task_func_(void *arg);
   static void forecast_task_func_(void *arg);
   static void odin_task_func_(void *arg);
@@ -1210,6 +1223,7 @@ class LuneTouchCoordinator : public esphome::Component {
     float share{NAN};
     float lift_c{NAN};
     bool on_odin{false};
+    bool saturated{false};  ///< the room's loop is fully open: lifted by its deficit, not the forecast
   };
   LiftForecastDiag lift_fc_diag_{};
   OdinControlState odin_control_{};

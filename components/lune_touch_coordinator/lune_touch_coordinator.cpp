@@ -3837,6 +3837,9 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   // The lagging rooms' forecasts (planner_rooms_): the cold room's and the driver's.
   RoomOutlook cold_fc{}, lag_fc{};
   bool has_cold_fc = false, has_lag_fc = false;
+  // Their loops held fully open by V6 (odin_comfort.h loop_saturated).
+  bool cold_saturated = false, lag_saturated = false;
+  bool cold_falling = false;   // the cold room's loops still cooling (ZoneHistory rate)
   float normal_price = NAN;
   int charge_need_in_h = -1;
   // Price k hours from now, so a lift leaves the dearest hours alone (NAN: unknown).
@@ -3899,6 +3902,19 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
       lag_fc = *o;
       has_lag_fc = true;
     }
+    const auto saturated = [this](const char *room_id) {
+      const auto d = model_.room_heat_demand(room_id);
+      return d.any_fresh && lune_touch_odin::loop_saturated(d.opening_ratio, d.saturated_s);
+    };
+    cold_saturated = saturated(coldest_room_id_);
+    for (size_t i = 0; i < model_.zone_count() && coldest_room_id_[0] != '\0'; i++) {
+      const auto *z = model_.zone(i);
+      const auto *h = model_.zone_history(i);
+      if (z != nullptr && h != nullptr && z->enabled && std::strcmp(z->room_id, coldest_room_id_) == 0 &&
+          h->has_delta && h->last_delta_c_per_h < -0.05f)
+        cold_falling = true;
+    }
+    lag_saturated = saturated(strategy.driver_room_id);
     warmups = room_warmups_;
     for (size_t i = 0; i < lune_touch_odin::WARMUP_N; i++) {
       if (!warmups.w[i].active())
@@ -3951,13 +3967,20 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   // A cold-room call lifts by what the house and the room need (cold_call_lift_c), from
   // this hour when the room is well behind (COLD_URGENT_BANDS), else from the cheapest
   // start within a few hours (cold_call_start_in_h).
-  const bool urgent = cold_call && std::isfinite(coldest) && coldest >= lune_touch_odin::COLD_URGENT_BANDS * COMFORT_BAND_C;
+  // A room whose loop is fully open and still cooling heats from now as well: waiting for
+  // cheaper hours only lets it fall further, since its floor cannot catch up later
+  // (2026-11-28: Soveværelse 1.1 K behind at 15:30, 100 % open, waited for cheap hours
+  // while falling to 19.5 by 19:00, three bands behind).
+  const bool urgent = cold_call && ((std::isfinite(coldest) && coldest >= lune_touch_odin::COLD_URGENT_BANDS * COMFORT_BAND_C) ||
+                                    (cold_saturated && cold_falling));
   // The planner has a forecast for the room: lift only by what the forecast still lacks
   // (none when sun or the plan's own heat gets it back), times the room's share of the
   // house (odin_comfort.h share_lift_c), also when urgent; urgent only heats from now.
   // Without a forecast, the full cold-call lift as before. (22–23 Nov 2026: Laura 1.5 °C
   // behind with its loop fully open got the full 1.4 K for 3 h; Odin planned 7.5 kW and
   // the house took 69 kWh overnight while Laura rose 0.4 °C.)
+  // A room whose loop is fully open gets no share of more heat, only a warmer flow: it
+  // lifts by its deficit as without a forecast (loop_saturated).
   const int lag_len = lune_touch_odin::lag_end_in_h(lag_floor_h);
   LiftForecastDiag diag{};
   lune_touch_odin::Lift lag{};
@@ -3966,7 +3989,8 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     std::strncpy(diag.room_id, cold_fc.id, sizeof(diag.room_id) - 1);
     diag.has_forecast = has_cold_fc;
     diag.on_odin = has_cold_fc && cold_fc.on_odin;
-    if (has_cold_fc) {
+    diag.saturated = cold_saturated;
+    if (has_cold_fc && !cold_saturated) {
       const float lack = lune_touch_odin::forecast_shortfall_c(cold_fc.expected, 24, lag_len + lune_touch_odin::COLD_DEFER_MAX_H,
                                                               cold_fc.target_c, COMFORT_BAND_C);
       const float s = lune_touch_odin::share_lift_c(house_c, band_floor_c, lack, cold_fc.share, params);
@@ -3988,12 +4012,13 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
       lag.floor_share = 1.0f;
   } else if (held > 0.0f) {
     // A lagging room the forecast already sees back in its band needs no lift.
-    const float lack = has_lag_fc ? lune_touch_odin::forecast_shortfall_c(lag_fc.expected, 24, lag_len,
+    const float lack = has_lag_fc && !lag_saturated ? lune_touch_odin::forecast_shortfall_c(lag_fc.expected, 24, lag_len,
                                                                           lag_fc.target_c, COMFORT_BAND_C)
                                   : NAN;
     std::strncpy(diag.room_id, lag_fc.id, sizeof(diag.room_id) - 1);
     diag.has_forecast = has_lag_fc;
     diag.on_odin = has_lag_fc && lag_fc.on_odin;
+    diag.saturated = lag_saturated;
     diag.lack_c = lack;
     diag.share = lag_fc.share;
     diag.lift_c = lack == 0.0f ? 0.0f : held;
@@ -6460,6 +6485,8 @@ bool LuneTouchCoordinator::ingest_v6_zones_(size_t node_index, const char *body,
     }
     if (!zone["floor_lag_h"].isNull())
       model_.update_zone_floor_lag(node_index, zone_index, zone["floor_lag_h"] | 0.0f);
+    if (!zone["temp_source"].isNull())
+      model_.update_zone_temp_source(node_index, zone_index, zone["temp_source"] | "");
     if (fields.has_heat_demand) {
       model_.update_zone_heat_demand(
           node_index, zone_index, fields.demand_state, fields.opening_ratio, fields.saturated_s,
@@ -12806,7 +12833,7 @@ std::string LuneTouchCoordinator::display_forecast_hour_wind(uint8_t index) cons
   give_state_lock_();
   if (!ok)
     return "--";
-  static const char *kPoints[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+  static const char *kPoints[] = {"N", "NØ", "Ø", "SØ", "S", "SV", "V", "NV"};
   const char *dir = "--";
   if (std::isfinite(hour.wind_dir_deg)) {
     float wrapped = std::fmod(hour.wind_dir_deg, 360.0f);
@@ -13032,6 +13059,101 @@ std::string LuneTouchCoordinator::display_selected_room_text() const {
   return buffer;
 }
 
+bool LuneTouchCoordinator::display_selected_room_history(float *temp, float *target, size_t n,
+                                                         uint8_t *now_hour) const {
+  if (temp == nullptr || target == nullptr || n == 0 || n > 48 || time_ == nullptr)
+    return false;
+  const auto now = time_->now();
+  if (!now.is_valid())
+    return false;
+  int16_t t[48], sp[48];
+  uint8_t v[48];
+  bool ok = false;
+  if (take_state_lock_(50)) {
+    for (size_t i = 0; i < model_.zone_count() && !ok; i++) {
+      const auto *z = model_.zone(i);
+      if (z == nullptr || !z->enabled || z->node_index != display_selected_node_index_ ||
+          z->zone_index != display_selected_zone_index_ || z->room_id[0] == '\0')
+        continue;
+      ok = room_history_.series(z->room_id, static_cast<uint32_t>(now.timestamp), n, t, sp, v);
+    }
+    give_state_lock_();
+  }
+  if (!ok)
+    return false;
+  for (size_t i = 0; i < n; i++) {
+    temp[i] = t[i] == room_history::NONE ? NAN : static_cast<float>(t[i]) / 10.0f;
+    target[i] = sp[i] == room_history::NONE ? NAN : static_cast<float>(sp[i]) / 10.0f;
+  }
+  if (now_hour != nullptr)
+    *now_hour = static_cast<uint8_t>(now.hour);
+  return true;
+}
+
+std::string LuneTouchCoordinator::display_selected_room_preload_text(bool *active) const {
+  if (active != nullptr)
+    *active = false;
+  int today = 0;
+  uint16_t minute = 0;
+  const bool clock_ok = local_today_(&today, &minute);
+  if (!take_state_lock_(50))
+    return "—";
+  const char *room_id = nullptr;
+  for (size_t i = 0; i < model_.zone_count() && room_id == nullptr; i++) {
+    const auto *z = model_.zone(i);
+    if (z != nullptr && z->enabled && z->node_index == display_selected_node_index_ &&
+        z->zone_index == display_selected_zone_index_)
+      room_id = z->room_id;
+  }
+  char buf[24];
+  std::snprintf(buf, sizeof(buf), "Ingen");
+  for (size_t i = 0; i < forecast_decision_count_ && room_id != nullptr && room_id[0] != '\0'; i++) {
+    const auto &d = forecast_decisions_[i];
+    if (std::strcmp(d.room_id, room_id) != 0)
+      continue;
+    if (d.active && d.offset_c > 0.01f) {
+      std::snprintf(buf, sizeof(buf), "+%.1f °C", static_cast<double>(d.offset_c));
+      for (char *p = buf; *p; ++p) if (*p == '.') *p = ',';
+      if (active != nullptr)
+        *active = true;
+    } else if (d.planned_offset_c > 0.01f && d.preload_end_h > d.preload_start_h && clock_ok) {
+      std::snprintf(buf, sizeof(buf), "Kl. %02u", static_cast<unsigned>((minute / 60 + d.preload_start_h) % 24));
+    }
+    break;
+  }
+  give_state_lock_();
+  return buf;
+}
+
+std::string LuneTouchCoordinator::display_selected_zone_sensor_text(bool *lost) const {
+  if (lost != nullptr)
+    *lost = false;
+  if (!take_state_lock_(50))
+    return "—";
+  const char *text = "—";
+  for (size_t i = 0; i < model_.zone_count(); i++) {
+    const auto *z = model_.zone(i);
+    const auto *live = model_.zone_live(i);
+    if (z == nullptr || live == nullptr || !z->enabled || z->node_index != display_selected_node_index_ ||
+        z->zone_index != display_selected_zone_index_)
+      continue;
+    if (live->temp_source != 0 && !live->fresh) {
+      text = "Mistet";
+      if (lost != nullptr)
+        *lost = true;
+    } else if (live->temp_source == 'B') {
+      text = "BLE";
+    } else if (live->temp_source == 'E') {
+      text = "Wi-Fi";
+    } else if (live->temp_source == 'L') {
+      text = "Kabel";
+    }
+    break;
+  }
+  give_state_lock_();
+  return text;
+}
+
 std::string LuneTouchCoordinator::display_selected_room_name() const {
   if (!take_state_lock_(50))
     return "Zone";
@@ -13216,12 +13338,47 @@ uint8_t LuneTouchCoordinator::display_zone_overview_state(uint8_t node_index,
   return 2;
 }
 
+// Overview rows: only V6s with imported zones (a sensor-only V6 gets no row); all of them
+// while none has zones yet. Row r maps to the r-th such node.
+uint8_t LuneTouchCoordinator::overview_node_locked_(uint8_t row, uint8_t *count) const {
+  bool has_zones[8]{};
+  bool any = false;
+  const size_t nodes = std::min<size_t>(8, model_.node_count());
+  for (size_t i = 0; i < model_.zone_count(); i++) {
+    const auto *zone = model_.zone(i);
+    if (zone != nullptr && zone->node_index < nodes) {
+      has_zones[zone->node_index] = true;
+      any = true;
+    }
+  }
+  uint8_t seen = 0, found = 0xFF;
+  for (size_t n = 0; n < nodes; n++) {
+    if (model_.node(n) == nullptr || (any && !has_zones[n]))
+      continue;
+    if (seen == row)
+      found = static_cast<uint8_t>(n);
+    seen++;
+  }
+  if (count != nullptr)
+    *count = std::min<uint8_t>(4, seen);
+  return found;
+}
+
 uint8_t LuneTouchCoordinator::display_visible_node_count() const {
   if (!take_state_lock_(50))
     return 0;
-  const uint8_t count = static_cast<uint8_t>(std::min<size_t>(4, model_.node_count()));
+  uint8_t count = 0;
+  overview_node_locked_(0, &count);
   give_state_lock_();
   return count;
+}
+
+uint8_t LuneTouchCoordinator::display_overview_node(uint8_t row) const {
+  if (!take_state_lock_(50))
+    return 0xFF;
+  const uint8_t node = overview_node_locked_(row, nullptr);
+  give_state_lock_();
+  return node;
 }
 
 uint8_t LuneTouchCoordinator::display_selected_zone_ordinal() const {
@@ -16993,7 +17150,7 @@ void LuneTouchCoordinator::write_heat_source_control_json(char *buffer, size_t c
       buffer, capacity,
       "{\"demand\":{\"route\":\"%s\",\"held_c\":%.2f,\"target_uplift_c\":%.2f,"
       "\"cold_room_call\":%s,\"coldest_deficit_c\":%.2f,\"coldest_room\":\"%s\","
-      "\"forecast\":{\"room\":\"%s\",\"available\":%s,\"plan\":\"%s\",\"lack_c\":%s,\"share\":%s,\"lift_c\":%s}},"
+      "\"forecast\":{\"room\":\"%s\",\"available\":%s,\"plan\":\"%s\",\"lack_c\":%s,\"share\":%s,\"lift_c\":%s,\"saturated\":%s}},"
       "\"odin\":{\"enabled\":%s,\"max_lift_c\":%.1f,"
       "\"sync\":{\"enabled\":%s,\"band_c\":%.1f,\"below_c\":%.1f,\"above_c\":%.1f,\"target_c\":%s},"
       "\"forwarder_entity\":\"%s\",\"status\":\"%s\","
@@ -17013,6 +17170,7 @@ void LuneTouchCoordinator::write_heat_source_control_json(char *buffer, size_t c
       "\"last_target_c\":%s,\"last_heat_request\":%s,\"last_curve_offset_c\":%s,\"status\":\"%s\"}}",
       route, static_cast<double>(held), static_cast<double>(uplift), cold_call ? "true" : "false",
       static_cast<double>(coldest), cold_id, fc_id, fd.has_forecast ? "true" : "false", fd.on_odin ? "odin" : "touch", fc_lack, fc_share, fc_lift,
+      fd.saturated ? "true" : "false",
       c.enabled ? "true" : "false", static_cast<double>(std::clamp(weather_max_boost_c_, 0.0f, 3.0f)),
       c.sync_enabled ? "true" : "false",
       static_cast<double>(std::max(c.sync_below_c, c.sync_above_c)), static_cast<double>(c.sync_below_c),

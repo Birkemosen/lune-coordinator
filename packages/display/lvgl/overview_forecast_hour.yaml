@@ -1,23 +1,49 @@
-# One of the next 12 forecast hours: sky, temperature, wind, then time under a rule.
+# One cell of «Vejret de næste 24 timer» (LDS 13.3): time, sky top right, temperature
+# and wind on the line below; a rule on the left of every cell but the first.
 obj:
   id: page_home_fx_${index}
-  hidden: true
-  x: 16
-  y: 36
-  width: 76
-  height: 108
+  x: ${x}
+  y: 0
+  width: 124
+  height: 66
   bg_opa: 0%
   border_width: 0
   radius: 0
   pad_all: 0
   scrollable: false
+  clickable: false
   widgets:
+    - obj:
+        id: page_home_fx_${index}_rule
+        hidden: ${first}
+        x: 0
+        y: 12
+        width: 1
+        height: 42
+        bg_color: ${lds_line}
+        bg_opa: COVER
+        border_width: 0
+        radius: 0
+        pad_all: 0
+        scrollable: false
+        clickable: false
+    - label:
+        id: page_home_fx_${index}_hour
+        x: 14
+        y: 10
+        width: 68
+        height: 20
+        text: ""
+        text_color: ${lds_muted}
+        text_font: lds_font_xs
+        long_mode: clip
+        bg_opa: 0%
     - image:
         id: page_home_fx_${index}_sky_0
         src: weather_sky_moon
         hidden: true
-        x: 22
-        y: 4
+        x: 84
+        y: 6
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -27,8 +53,8 @@ obj:
         id: page_home_fx_${index}_sky_1
         src: weather_sky_cloud
         hidden: true
-        x: 22
-        y: 4
+        x: 84
+        y: 6
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -38,8 +64,8 @@ obj:
         id: page_home_fx_${index}_sky_2
         src: weather_sky_partly
         hidden: true
-        x: 22
-        y: 4
+        x: 84
+        y: 6
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -49,8 +75,8 @@ obj:
         id: page_home_fx_${index}_sky_3
         src: weather_sky_sun
         hidden: true
-        x: 22
-        y: 4
+        x: 84
+        y: 6
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -60,8 +86,8 @@ obj:
         id: page_home_fx_${index}_sky_4
         src: weather_sky_partly_night
         hidden: true
-        x: 22
-        y: 4
+        x: 84
+        y: 6
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -71,8 +97,8 @@ obj:
         id: page_home_fx_${index}_sky_5
         src: weather_sky_rain
         hidden: true
-        x: 22
-        y: 4
+        x: 84
+        y: 6
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -82,8 +108,8 @@ obj:
         id: page_home_fx_${index}_sky_6
         src: weather_sky_snow
         hidden: true
-        x: 22
-        y: 4
+        x: 84
+        y: 6
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -91,49 +117,24 @@ obj:
         shadow_width: 0
     - label:
         id: page_home_fx_${index}_temp
-        x: 0
-        y: 38
-        width: 76
-        height: 22
-        text: "--"
+        x: 14
+        y: 40
+        width: 44
+        height: 20
+        text: ""
         text_color: ${lds_fg}
-        text_font: montserrat_16
-        text_align: CENTER
+        text_font: lds_font_xs
         long_mode: clip
         bg_opa: 0%
     - label:
         id: page_home_fx_${index}_wind
-        x: 0
-        y: 60
-        width: 76
-        height: 18
-        text: "--"
-        text_color: ${lds_muted}
-        text_font: montserrat_14
-        text_align: CENTER
-        long_mode: clip
-        bg_opa: 0%
-    - obj:
-        id: page_home_fx_${index}_bar
-        x: 8
-        y: 82
+        x: 56
+        y: 40
         width: 60
-        height: 1
-        bg_color: ${lds_line}
-        bg_opa: 100%
-        border_width: 0
-        radius: 0
-        pad_all: 0
-        scrollable: false
-    - label:
-        id: page_home_fx_${index}_hour
-        x: 0
-        y: 86
-        width: 76
-        height: 18
-        text: "--:--"
-        text_color: ${lds_muted}
-        text_font: montserrat_14
-        text_align: CENTER
+        height: 20
+        text: ""
+        text_color: ${lds_info}
+        text_font: lds_font_xs
+        text_align: RIGHT
         long_mode: clip
         bg_opa: 0%

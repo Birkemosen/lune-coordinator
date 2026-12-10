@@ -189,6 +189,7 @@ PreloadDecision compute_zone_preload(const ForecastHour *hours, size_t count, si
   };
   size_t onset = count, ep_end = count, last_on = count;
   float peak_loss = 0.0f, deficit = 0.0f, ref = base;
+  bool level = false;   // started above capacity without a rise
   for (size_t i = now_index; i <= horizon_last; i++) {
     const float loss = room_loss_c_per_h(hours[i], exposure, params);
     if (!wants(loss)) {
@@ -198,10 +199,20 @@ PreloadDecision compute_zone_preload(const ForecastHour *hours, size_t count, si
     }
     if (onset == count) {
       const float prior = before(i);
-      if (loss - prior <= (RISE_ON - 1.0f) * base)
+      // Above what the floor can give, the floor is not on it however slowly the loss
+      // came (2026-11-28: ESE wind 4.6 → 6.9 m/s over the day, Soveværelse fell 0.3 K/h
+      // with its loop fully open at 32 °C flow): the episode starts without a rise, and
+      // its offset is what the floor lacks over its response time, not the climb.
+      if (loss > capacity && loss - prior <= (RISE_ON - 1.0f) * base) {
+        onset = i;
+        ref = capacity;
+        level = true;
+      } else if (loss - prior <= (RISE_ON - 1.0f) * base) {
         continue;   // the loss is high but has been for a while: the floor is on it
-      onset = i;
-      ref = fmaxf_(base, prior);
+      } else {
+        onset = i;
+        ref = fmaxf_(base, prior);
+      }
     }
     last_on = i;
     ep_end = i + 1;
@@ -232,7 +243,9 @@ PreloadDecision compute_zone_preload(const ForecastHour *hours, size_t count, si
     const float lag = lag_h_(params);
     const float gain_scale = clampf_(params.learned_gain_scale, 0.5f, 1.5f);
     const float priority = fmaxf_(0.5f, params.priority_gain);
-    float offset = ((peak_loss - ref) * (lag + 1.0f) + deficit) * gain_scale * priority;
+    // A level episode lacks the same every hour; summing it over the horizon would ask
+    // for the maximum all day, so it counts the floor's response time only.
+    float offset = ((peak_loss - ref) * (lag + 1.0f) + (level ? 0.0f : deficit)) * gain_scale * priority;
     offset = clampf_(offset, MIN_OFFSET_C, params.max_offset_c);
     decision.heuristic_offset_c = offset;
     decision.planned_offset_c = offset;

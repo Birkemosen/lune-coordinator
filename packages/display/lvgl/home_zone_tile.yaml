@@ -140,7 +140,7 @@ button:
     - lambda: |-
         id(menu_open) = false;
         id(zone_detail_keypad_buffer) = "";
-        if (id(lune_touch_app).display_select_zone(${node}, ${zone})) {
+        if (id(lune_touch_app).display_select_zone(id(lune_touch_app).display_overview_node(${node}), ${zone})) {
           id(lune_touch_app).display_set_active_page(2);
           id(touch_display_refresh_token).update();
         }
