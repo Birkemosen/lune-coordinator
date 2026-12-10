@@ -591,9 +591,22 @@ text_sensor:
                 set_text_color(id(page_home_hs_src_label), lv_color_hex(asgard_st == 0 ? c_faint : c_muted), LV_PART_MAIN);
                 set_text_color(id(page_home_hs_odin_label), lv_color_hex(odin_st == 0 ? c_faint : c_muted), LV_PART_MAIN);
                 uint8_t sev = 0;
-                set_label(id(page_home_house_hs_label), id(lune_touch_app).display_heat_source_status_text(&sev));
+                uint8_t act = 0;
+                set_label(id(page_home_house_hs_label), id(lune_touch_app).display_heat_source_status_text(&sev, &act));
+                // A link problem first (red down, yellow look), else what the pump does:
+                // heating orange (as «Kalder»), hot water and legionella water, starting
+                // white, resting grey.
+                const uint32_t c_water = light ? ${lds_light_water} : ${lds_water};
+                uint32_t c_act = c_muted;
+                switch (act) {
+                  case 2: c_act = c_fg; break;
+                  case 3: c_act = c_accent_ink; break;
+                  case 4:
+                  case 5: c_act = c_water; break;
+                  default: break;
+                }
                 set_text_color(id(page_home_house_hs_label),
-                                            lv_color_hex(sev == 3 ? c_danger : (sev == 2 ? c_warn : c_muted)), LV_PART_MAIN);
+                               lv_color_hex(sev == 3 ? c_danger : (sev == 2 ? c_warn : c_act)), LV_PART_MAIN);
               }
               // What Touch does because of the weather (preload, charge, solar hold-off), as the
               // heat-source column's third line; the weather itself is in the status bar.

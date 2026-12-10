@@ -642,7 +642,16 @@ class LuneTouchCoordinator : public esphome::Component {
   std::string display_heat_pump_temps_text() const;
   /// "Asgard" for the Asgard adapter, otherwise the generic heat-source name.
   std::string display_heat_source_name() const;
-  std::string display_heat_source_status_text(uint8_t *severity) const;
+  /// What the heat pump does, for the wall screen's status colour.
+  static constexpr uint8_t HS_ACTIVITY_UNKNOWN = 0;
+  static constexpr uint8_t HS_ACTIVITY_RESTING = 1;
+  static constexpr uint8_t HS_ACTIVITY_STARTING = 2;
+  static constexpr uint8_t HS_ACTIVITY_HEATING = 3;
+  static constexpr uint8_t HS_ACTIVITY_HOT_WATER = 4;
+  static constexpr uint8_t HS_ACTIVITY_LEGIONELLA = 5;
+  /// «Varmepumpe · opvarmer» etc.; severity 2 = a link needs a look, 3 = a link is down;
+  /// activity = HS_ACTIVITY_* (UNKNOWN without fresh telemetry or with a link down).
+  std::string display_heat_source_status_text(uint8_t *severity, uint8_t *activity = nullptr) const;
   /// Wall screen «Næste opvarmning»: «Nu til kl. 03», «Kl. 03–06», «Ingen de næste 24 t».
   std::string display_next_heat_text() const;
   /// The line below it: the block's heat and today's cost, «12 kWh · i dag ca. 51 kr».

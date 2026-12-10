@@ -12622,12 +12622,14 @@ uint8_t LuneTouchCoordinator::display_odin_status() const {
 // Heat-source block on the wall display (LDS DESIGN.md 13.3): one line of text — what the
 // heat pump does, or what is wrong with the link — instead of status dots. severity: 0 =
 // normal (muted), 2 = warn, 3 = fault.
-std::string LuneTouchCoordinator::display_heat_source_status_text(uint8_t *severity) const {
+std::string LuneTouchCoordinator::display_heat_source_status_text(uint8_t *severity, uint8_t *activity) const {
   const uint8_t asgard = display_asgard_status();
   const uint8_t odin = display_odin_status();
   const std::string name = display_heat_source_name();
   if (severity != nullptr)
     *severity = 0;
+  if (activity != nullptr)
+    *activity = HS_ACTIVITY_UNKNOWN;
   if (asgard == 3 || odin == 3) {
     if (severity != nullptr)
       *severity = 3;
@@ -12643,8 +12645,12 @@ std::string LuneTouchCoordinator::display_heat_source_status_text(uint8_t *sever
   give_state_lock_();
   if (!fresh)
     return asgard == 0 ? "Varmekilde" : name;
+  const bool prestart = phase == ::lune_touch_hp_phase::Phase::Prestart;
   const char *what = on ? (mode == 1 ? "varmt vand" : (mode == 6 ? "legionella" : "opvarmer"))
-                        : (phase == ::lune_touch_hp_phase::Phase::Prestart ? "starter snart" : "hviler");
+                        : (prestart ? "starter snart" : "hviler");
+  if (activity != nullptr)
+    *activity = on ? (mode == 1 ? HS_ACTIVITY_HOT_WATER : (mode == 6 ? HS_ACTIVITY_LEGIONELLA : HS_ACTIVITY_HEATING))
+                   : (prestart ? HS_ACTIVITY_STARTING : HS_ACTIVITY_RESTING);
   // A link that needs attention says which, after the state (colour is never the only signal).
   std::string out = std::string("Varmepumpe · ") + what;
   if (asgard == 2 || odin == 2) {
