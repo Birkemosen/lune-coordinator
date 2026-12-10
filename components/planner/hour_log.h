@@ -59,16 +59,19 @@ struct PollSample {
 constexpr float HOUR_HEAT_MAX_KWH = 20.0f;
 constexpr float HOUR_ELEC_MAX_KWH = 6.0f;
 
-// Whether an hour's space heat can be trusted: not more than an hour can hold, and not
-// (almost) nothing while the compressor ran on space heating for a quarter of an hour.
-// Hours logged from the daily meter before 17 Nov 2026 fail this; the learners treat them
-// as missing.
+// Whether an hour's space heat can be trusted: not more than an hour can hold, not
+// (almost) nothing while the compressor ran on space heating for a quarter of an hour, and
+// not heat in an hour without any space heating. Hours logged from the daily meter before
+// 17 Nov 2026 fail this, and so do idle 23:00 hours before 9 Dec 2026 that took the
+// Ecodan's once-a-day meter tick (the day's total minus the day before's); the learners
+// treat them as missing.
 inline bool heat_usable(const Record &r) {
   const float q = r.get(Kind::HOUSE, H_HEAT_SH_KWH), run = r.get(Kind::HOUSE, H_RUN_MIN);
   const float flags = r.get(Kind::HOUSE, H_MODE_FLAGS);
   const bool space = std::isfinite(flags) && (static_cast<uint16_t>(flags) & MODE_SPACE_HEATING);
   if (std::isfinite(q) && q > HOUR_HEAT_MAX_KWH) return false;
   if (space && run >= 15.0f && !(q >= 0.5f)) return false;
+  if (std::isfinite(flags) && !space && std::isfinite(run) && run < 1.0f && q >= 0.5f) return false;
   return true;
 }
 
@@ -171,13 +174,14 @@ class HourAccumulator {
     r->clear();
     r->hour_start = hour_;
     const Kind K = Kind::HOUSE;
-    // Heat: the integrated output when the pump reports it; the meter only when it moved by
-    // what an hour can hold. The Ecodan's daily meters may tick once a day, which would put
-    // the whole day into one hour and leave the others at 0.
+    // Heat: the integrated output when the pump reports it; the meter only in an hour that
+    // ran space heating without an output reading, and only when it moved by what an hour
+    // can hold. An hour without space heating has none, whatever the meter does: the
+    // Ecodan's daily meters tick once a day (23:00) by the day's total minus the day
+    // before's, which an idle hour would otherwise take as its own heat.
     float sh = 0.0f;
     if (output_n_ > 0) sh = static_cast<float>(output_kwh_);
-    else if (shh_.moved && shh_.sum <= HOUR_HEAT_MAX_KWH) sh = static_cast<float>(shh_.sum);
-    else if (run_s_ > 0) sh = NAN;
+    else if (run_s_ > 0) sh = shh_.moved && shh_.sum <= HOUR_HEAT_MAX_KWH ? static_cast<float>(shh_.sum) : NAN;
     r->set(K, H_HEAT_SH_KWH, sh);
     if (dwh_.moved && dwh_.sum <= HOUR_HEAT_MAX_KWH) r->set(K, H_HEAT_DHW_KWH, static_cast<float>(dwh_.sum));
     // Electricity has no live reading, only the meters: kept when the hour's COP is plausible.

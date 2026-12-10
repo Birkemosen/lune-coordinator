@@ -82,6 +82,31 @@ int main() {
     }
     assert(closed == 3);
   }
+  // --- An idle 23:00 hour: the compressor is off all hour while the Ecodan's daily meter
+  // ticks once, by the day's total minus the day before's (7 Dec 2026: 67.5 → 82.9). The
+  // hour had no space heat, so it logs 0, not the 15.4 kWh tick.
+  {
+    HourAccumulator acc;
+    Record r;
+    HourExtra x;
+    int closed = 0;
+    for (int m = 0; m <= 60; m++) {
+      PollSample s;
+      s.ts = T0 + 22 * 3600u + m * 60u;   // 22:00 → 23:00
+      s.house_c = 22.2f;
+      s.compressor_on = false;
+      s.output_kw = 0.0f;
+      s.sh_heat_kwh = m < 5 ? 67.5f : 82.9f;
+      s.sh_elec_kwh = m < 5 ? 18.0f : 22.1f;
+      if (acc.add(s, &r, &x)) {
+        closed++;
+        assert(near(r.get(Kind::HOUSE, H_HEAT_SH_KWH), 0.0f, 1e-3f));
+        assert(heat_usable(r));
+        assert(!r.has(H_ELEC_KWH));
+      }
+    }
+    assert(closed == 1);
+  }
   // --- The live all-mode meter (Asgard's daily_total_energy_consumption, 0.1 kWh steps)
   // gives each hour its electricity while the per-mode meters stand still all day.
   {
@@ -125,6 +150,18 @@ int main() {
     r.set(Kind::HOUSE, H_RUN_MIN, 0.0f);
     r.set(Kind::HOUSE, H_MODE_FLAGS, 0.0f);
     assert(heat_usable(r));   // off: no heat is right
+    // An idle hour logged with the meter's daily tick before the fix: skipped.
+    r.set(Kind::HOUSE, H_HEAT_SH_KWH, 15.41f);
+    assert(!heat_usable(r));
+    // Hot water only, a little space heat from the integrated output is still fine below 0.5.
+    r.set(Kind::HOUSE, H_MODE_FLAGS, static_cast<float>(MODE_HOT_WATER));
+    r.set(Kind::HOUSE, H_HEAT_SH_KWH, 0.2f);
+    assert(heat_usable(r));
+    // A seed hour without run minutes keeps its heat.
+    Record sd;
+    sd.hour_start = T0;
+    sd.set(Kind::HOUSE, H_HEAT_SH_KWH, 5.0f);
+    assert(heat_usable(sd));
   }
 
   // --- Store: live hours replace, seeds only fill.

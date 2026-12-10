@@ -2,7 +2,7 @@
 
 // Odin's hourly ledger for the Next heating and Weather sheets. Odin keeps one
 // row an hour in GET /dashboard/history?type=hour&from=&to= as
-//   [[hour_ts, outside×10, cons×100, prod×100, …, exp_prod×100, exp_room×100,
+//   [[hour_end_ts, outside×10, cons×100, prod×100, …, exp_prod×100, exp_room×100,
 //     room×100, dhw_cons×100, dhw_prod×100, …, op_mode, …], …]  (-32768 = none)
 // The body is ~25 KiB for 7 days, so it is parsed as a stream (any chunking)
 // into one slot per hour. Pure C++ — host-testable.
@@ -113,8 +113,10 @@ class Parser {
 
   void end_row_() {
     rows_++;
-    if (ts_ >= from_ts_) {
-      const uint32_t i = (ts_ - from_ts_) / 3600;
+    // Odin stamps a row with the END of its hour (UTC): the row stamped 12:00 is
+    // 11:00–12:00. Slot i is the hour that starts at from_ts + i·3600.
+    if (ts_ >= from_ts_ + 3600u) {
+      const uint32_t i = (ts_ - 3600u - from_ts_) / 3600;
       if (i < n_) {
         // Plausible values only: outside −50 … 50 °C, rooms 0 … 40 °C, energy 0 … 100 kWh.
         if (row_[0] != ODIN_NONE && row_[0] > -500 && row_[0] < 500) v_[0][i] = clip_(row_[0]);

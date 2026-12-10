@@ -92,12 +92,14 @@ static void test_room_history() {
 }
 
 static void test_house_history() {
-  // Two hours in range (one with -32768s), one before, one after.
+  // Rows are stamped with their hour's end: two hours in range (one with -32768s), one
+  // before (the row stamped 3600 is the hour 0–3600), one after.
   const char *body =
       "[[1000,90,0,0],"
-      "[3600,107,90,468,14,424,9,0,90,320,2250,2252,0,0,10,990,970,0,2,2230],"
-      "[7200,110,140,525,13,424,19,0,85,0,2245,2230,69,179,0,2296,1120,0,1,2260],"
-      "[10800,-32768,0,0,13,424,0,0,0,0,-32768,-32768,0,0,0,0,0,0,0,0],"
+      "[3600,55,1,1],"
+      "[7200,107,90,468,14,424,9,0,90,320,2250,2252,0,0,10,990,970,0,2,2230],"
+      "[10800,110,140,525,13,424,19,0,85,0,2245,2230,69,179,0,2296,1120,0,1,2260],"
+      "[14400,-32768,0,0,13,424,0,0,0,0,-32768,-32768,0,0,0,0,0,0,0,0],"
       "[90000,1,1,1]]";
   hh::Parser p;
   p.begin(3600, 3);
@@ -105,7 +107,7 @@ static void test_house_history() {
   for (size_t i = 0; i < len; i += 5) p.feed(body + i, len - i < 5 ? len - i : 5);
   auto s = std::make_unique<hh::Series>();
   const uint8_t filled = p.finish(s.get());
-  CHECK("house rows counted", p.rows() == 5);
+  CHECK("house rows counted", p.rows() == 6);
   CHECK("two hours with values", filled == 2 && s->valid);
   CHECK("hour 0 values", s->out_x10[0] == 107 && s->room_x100[0] == 2252 && s->exp_room_x100[0] == 2250 &&
                              s->prod_x100[0] == 468 && s->plan_x100[0] == 320 && s->mode[0] == 2);
