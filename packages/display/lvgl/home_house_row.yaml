@@ -5,7 +5,7 @@ obj:
   x: 16
   y: 64
   width: 992
-  height: 104
+  height: 90
   bg_color: ${lds_card}
   bg_opa: COVER
   border_width: 0
@@ -17,7 +17,7 @@ obj:
     - label:
         id: page_home_house_label
         x: 18
-        y: 8
+        y: 6
         width: 200
         height: 22
         text: "Huset"
@@ -27,7 +27,7 @@ obj:
     - label:
         id: page_home_house_calling
         x: 70
-        y: 8
+        y: 6
         width: 140
         height: 22
         text: ""
@@ -38,7 +38,7 @@ obj:
     - label:
         id: page_home_house_temp
         x: 18
-        y: 24
+        y: 16
         width: 200
         height: 56
         text: "--,-°"
@@ -49,7 +49,7 @@ obj:
     - label:
         id: page_home_house_target
         x: 18
-        y: 80
+        y: 68
         width: 200
         height: 22
         text: ""
@@ -61,7 +61,7 @@ obj:
     - label:
         id: page_home_now_label
         x: 238
-        y: 8
+        y: 6
         width: 304
         height: 20
         text: "Næste opvarmning"
@@ -72,7 +72,7 @@ obj:
     - label:
         id: page_home_now_value
         x: 238
-        y: 28
+        y: 26
         width: 304
         height: 26
         text: "—"
@@ -81,57 +81,9 @@ obj:
         long_mode: dot
         bg_opa: 0%
     - label:
-        id: page_home_now_price
-        x: 458
-        y: 58
-        width: 84
-        height: 20
-        text: ""
-        text_color: ${lds_muted}
-        text_font: lds_font_xs
-        long_mode: dot
-        bg_opa: 0%
-    # Elprisen de næste 12 timer, denne time først (pris-tekst til højre).
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 0, x: 238}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 1, x: 256}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 2, x: 274}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 3, x: 292}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 4, x: 310}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 5, x: 328}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 6, x: 346}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 7, x: 364}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 8, x: 382}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 9, x: 400}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 10, x: 418}
-    - !include
-        file: home_price_bar.yaml
-        vars: {index: 11, x: 436}
-    - label:
         id: page_home_now_cold
         x: 238
-        y: 78
+        y: 56
         width: 304
         height: 20
         text: ""
@@ -142,9 +94,9 @@ obj:
     - obj:
         id: page_home_house_sep
         x: 554
-        y: 18
+        y: 14
         width: 1
-        height: 68
+        height: 62
         bg_color: ${lds_line}
         bg_opa: COVER
         border_width: 0
@@ -156,7 +108,7 @@ obj:
     - label:
         id: page_home_house_hs_label
         x: 574
-        y: 8
+        y: 6
         width: 196
         height: 22
         text: "Varmepumpe"
@@ -167,7 +119,7 @@ obj:
     - label:
         id: page_home_hs_flow_cap
         x: 574
-        y: 30
+        y: 26
         width: 60
         height: 20
         text: "Frem"
@@ -177,7 +129,7 @@ obj:
     - label:
         id: page_home_hs_ret_cap
         x: 636
-        y: 30
+        y: 26
         width: 60
         height: 20
         text: "Retur"
@@ -187,7 +139,7 @@ obj:
     - label:
         id: page_home_hs_flow
         x: 574
-        y: 48
+        y: 42
         width: 62
         height: 28
         text: "--,-°"
@@ -198,7 +150,7 @@ obj:
     - label:
         id: page_home_hs_ret
         x: 636
-        y: 48
+        y: 42
         width: 62
         height: 28
         text: "--,-°"
@@ -209,7 +161,7 @@ obj:
     - label:
         id: page_home_house_hs_pump
         x: 574
-        y: 78
+        y: 68
         width: 190
         height: 22
         text: ""
@@ -220,7 +172,7 @@ obj:
     - obj:
         id: page_home_house_msg
         x: 784
-        y: 18
+        y: 11
         width: 190
         height: 68
         bg_color: ${lds_info_bg}

@@ -532,52 +532,6 @@ text_sensor:
               }
               // Nu: Odin's next heat, the price now in words, and today's heating (cost, kWh el, kWh heat).
               set_label(id(page_home_now_value), id(lune_touch_app).display_next_heat_text());
-              // The electricity price this hour and the next 11 as bars (height between the
-              // 12 hours' lowest and highest, colour = the hour's step on its own day's scale),
-              // this hour's price in kr to the right. Unpublished hours have no bar.
-              {
-                float kr[12];
-                uint8_t step[12];
-                const uint8_t known = id(lune_touch_app).display_price_hours(kr, step, 12);
-                lv_obj_t *bars[12] = {
-                  id(page_home_price_bar_0), id(page_home_price_bar_1), id(page_home_price_bar_2),
-                  id(page_home_price_bar_3), id(page_home_price_bar_4), id(page_home_price_bar_5),
-                  id(page_home_price_bar_6), id(page_home_price_bar_7), id(page_home_price_bar_8),
-                  id(page_home_price_bar_9), id(page_home_price_bar_10), id(page_home_price_bar_11)};
-                const uint32_t c_ok_p = light ? ${lds_light_ok} : ${lds_ok};
-                auto step_color = [&](uint8_t s) -> uint32_t {
-                  return s == 0 ? c_muted : (s <= 2 ? c_ok_p : (s == 4 ? c_warn : (s == 5 ? c_danger : c_muted)));
-                };
-                float lo = INFINITY, hi = -INFINITY;
-                for (uint8_t i = 0; i < known; i++) {
-                  lo = std::min(lo, kr[i]);
-                  hi = std::max(hi, kr[i]);
-                }
-                for (uint8_t i = 0; i < 12; i++) {
-                  if (i >= known) {
-                    lv_obj_add_flag(bars[i], LV_OBJ_FLAG_HIDDEN);
-                    continue;
-                  }
-                  const float f = hi > lo ? (kr[i] - lo) / (hi - lo) : 0.5f;
-                  const int h = 4 + static_cast<int>(lroundf(f * 14.0f));
-                  lv_obj_set_y(bars[i], 76 - h);
-                  lv_obj_set_height(bars[i], h);
-                  set_bg_color(bars[i], lv_color_hex(step_color(step[i])), LV_PART_MAIN);
-                  set_bg_opa(bars[i], i == 0 ? LV_OPA_COVER : LV_OPA_60, LV_PART_MAIN);
-                  lv_obj_clear_flag(bars[i], LV_OBJ_FLAG_HIDDEN);
-                }
-                if (known > 0) {
-                  char buf[24];
-                  std::snprintf(buf, sizeof(buf), "nu %.2f kr", kr[0]);
-                  for (char *c = buf; *c != '\0'; c++)
-                    if (*c == '.')
-                      *c = ',';
-                  set_label(id(page_home_now_price), buf);
-                  set_text_color(id(page_home_now_price), lv_color_hex(step_color(step[0])), LV_PART_MAIN);
-                } else {
-                  set_label(id(page_home_now_price), "");
-                }
-              }
               set_label(id(page_home_now_cold), id(lune_touch_app).display_today_text());
 
               // Heat source / pump from primary manifold + circulation
@@ -669,6 +623,9 @@ text_sensor:
                                         id(page_home_fx_4_temp), id(page_home_fx_5_temp), id(page_home_fx_6_temp), id(page_home_fx_7_temp)};
                 lv_obj_t *fx_wind[8] = {id(page_home_fx_0_wind), id(page_home_fx_1_wind), id(page_home_fx_2_wind), id(page_home_fx_3_wind),
                                         id(page_home_fx_4_wind), id(page_home_fx_5_wind), id(page_home_fx_6_wind), id(page_home_fx_7_wind)};
+                lv_obj_t *fx_price[8] = {id(page_home_fx_0_price), id(page_home_fx_1_price), id(page_home_fx_2_price), id(page_home_fx_3_price),
+                                         id(page_home_fx_4_price), id(page_home_fx_5_price), id(page_home_fx_6_price), id(page_home_fx_7_price)};
+                const uint32_t c_ok_p = light ? ${lds_light_ok} : ${lds_ok};
                 lv_obj_t *fx_rule[8] = {id(page_home_fx_0_rule), id(page_home_fx_1_rule), id(page_home_fx_2_rule), id(page_home_fx_3_rule),
                                         id(page_home_fx_4_rule), id(page_home_fx_5_rule), id(page_home_fx_6_rule), id(page_home_fx_7_rule)};
                 lv_obj_t *fx_sky[8][7] = {
@@ -705,6 +662,21 @@ text_sensor:
                     set_label(fx_hour[i], hour);
                     set_label(fx_temp[i], ok ? temp : "");
                     set_label(fx_wind[i], wind);
+                    // That hour's electricity price, coloured by its step on its own day's scale
+                    // (cheap green → dear red); empty until the day's prices are published.
+                    uint8_t pstep = 0;
+                    const float kr = ok ? id(lune_touch_app).display_forecast_hour_price(h, &pstep) : NAN;
+                    if (std::isfinite(kr)) {
+                      char pbuf[16];
+                      std::snprintf(pbuf, sizeof(pbuf), "%.2f kr", kr);
+                      for (char *pc = pbuf; *pc != '\0'; pc++)
+                        if (*pc == '.')
+                          *pc = ',';
+                      set_label(fx_price[i], pbuf);
+                    } else {
+                      set_label(fx_price[i], "");
+                    }
+                    set_text_color(fx_price[i], lv_color_hex(pstep == 0 ? c_muted : (pstep <= 2 ? c_ok_p : (pstep == 4 ? c_warn : (pstep == 5 ? c_danger : c_fg)))), LV_PART_MAIN);
                     set_text_color(fx_hour[i], lv_color_hex(c_muted), LV_PART_MAIN);
                     set_text_color(fx_temp[i], lv_color_hex(c_fg), LV_PART_MAIN);
                     set_text_color(fx_wind[i], lv_color_hex(c_info), LV_PART_MAIN);
@@ -723,7 +695,7 @@ text_sensor:
                 else
                   lv_obj_add_flag(id(page_home_fx), LV_OBJ_FLAG_HIDDEN);
               }
-              const int rows_top = 64 + 104 + 10 + (fx_show ? 66 + 10 : 0);
+              const int rows_top = 64 + 90 + 10 + (fx_show ? 80 + 10 : 0);
 
               const bool large = rows_here <= 2;
               const int head_w = large ? 150 : 124;

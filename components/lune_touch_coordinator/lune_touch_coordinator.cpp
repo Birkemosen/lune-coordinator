@@ -860,15 +860,29 @@ bool forecast_display_hour_(const ForecastHourState *hours, uint8_t count, uint8
   return std::isfinite(out->temp_c);
 }
 
+// Whole local hours from the start of the current hour to an hour that starts at
+// timestamp_s (0 = this hour, 1 = the next); INT32_MIN without a valid clock. Counted from
+// the hour start: from now, 22:00 seen at 21:45 truncated to 0 and was labelled «21».
+int forecast_hour_offset_(int64_t timestamp_s, esphome::time::RealTimeClock *clock) {
+  if (clock == nullptr || timestamp_s <= 0)
+    return INT32_MIN;
+  const auto now = clock->now();
+  if (!now.is_valid())
+    return INT32_MIN;
+  const int64_t hour_start = static_cast<int64_t>(now.timestamp) - now.minute * 60 - now.second;
+  const int64_t d = timestamp_s - hour_start;
+  return static_cast<int>(d >= 0 ? d / 3600 : -((-d + 3599) / 3600));
+}
+
 std::string forecast_hour_clock_label_(int64_t timestamp_s, esphome::time::RealTimeClock *clock) {
   char buffer[8] = "--:--";
   if (timestamp_s <= 0)
     return buffer;
   if (clock != nullptr) {
     const auto now = clock->now();
-    if (now.is_valid()) {
-      const int64_t delta_h = (timestamp_s - static_cast<int64_t>(now.timestamp)) / 3600;
-      int hour = static_cast<int>(now.hour) + static_cast<int>(delta_h);
+    const int delta_h = forecast_hour_offset_(timestamp_s, clock);
+    if (now.is_valid() && delta_h != INT32_MIN) {
+      int hour = static_cast<int>(now.hour) + delta_h;
       hour %= 24;
       if (hour < 0)
         hour += 24;
@@ -19954,17 +19968,21 @@ std::string LuneTouchCoordinator::display_next_heat_text() const {
   return out;
 }
 
-uint8_t LuneTouchCoordinator::display_price_hours(float *kr, uint8_t *step, uint8_t count) const {
-  for (uint8_t k = 0; k < count; k++) {
-    kr[k] = NAN;
-    step[k] = 0;
-  }
+float LuneTouchCoordinator::display_forecast_hour_price(uint8_t index, uint8_t *step) const {
+  if (step != nullptr)
+    *step = 0;
   int ymd = 0;
   uint16_t minute = 0;
   if (price_rt_ == nullptr || !local_today_(&ymd, &minute))
-    return 0;
+    return NAN;
   if (!take_state_lock_(50))
-    return 0;
+    return NAN;
+  float out = NAN;
+  ForecastHourState hour{};
+  const int k = forecast_display_hour_(forecast_hours_, forecast_hours_count_, index, &hour)
+                    ? forecast_hour_offset_(hour.timestamp_s, time_)
+                    : INT32_MIN;
+  const int h = k == INT32_MIN ? -1 : minute / 60 + k;  // hour of today, 24.. = tomorrow
   const lune_touch_price::DayPrices *d0 = nullptr;
   const lune_touch_price::DayPrices *d1 = nullptr;
   if (price_rt_->today.valid && price_rt_->today.ymd == ymd) {
@@ -19973,31 +19991,23 @@ uint8_t LuneTouchCoordinator::display_price_hours(float *kr, uint8_t *step, uint
   } else if (price_rt_->tomorrow.valid && price_rt_->tomorrow.ymd == ymd) {
     d0 = &price_rt_->tomorrow;
   }
-  // Scale as on the web: an hour's rank among its own day's hours, cheap → dear in 5 steps.
-  auto rank = [](const lune_touch_price::DayPrices &d, int hour) -> uint8_t {
+  const lune_touch_price::DayPrices *d = h >= 0 && h < 24 ? d0 : (h >= 24 && h < 48 ? d1 : nullptr);
+  if (d != nullptr && std::isfinite(d->total[h % 24])) {
+    out = d->total[h % 24];
+    // Scale as on the web: the hour's rank among its own day's hours, cheap → dear in 5 steps.
     int below = 0, n = 0;
-    for (int h = 0; h < 24; h++) {
-      if (!std::isfinite(d.total[h]))
+    for (int i = 0; i < 24; i++) {
+      if (!std::isfinite(d->total[i]))
         continue;
       n++;
-      if (d.total[h] < d.total[hour])
+      if (d->total[i] < out)
         below++;
     }
-    return static_cast<uint8_t>(n > 0 ? std::clamp(1 + below * 5 / n, 1, 5) : 3);
-  };
-  uint8_t known = 0;
-  const int now_hour = minute / 60;
-  for (uint8_t k = 0; k < count && d0 != nullptr; k++) {
-    const int h = now_hour + k;
-    const lune_touch_price::DayPrices *d = h < 24 ? d0 : d1;
-    if (d == nullptr || h >= 48 || !std::isfinite(d->total[h % 24]))
-      break;  // unpublished: the bars stop here
-    kr[k] = d->total[h % 24];
-    step[k] = rank(*d, h % 24);
-    known = k + 1;
+    if (step != nullptr)
+      *step = static_cast<uint8_t>(n > 0 ? std::clamp(1 + below * 5 / n, 1, 5) : 3);
   }
   give_state_lock_();
-  return known;
+  return out;
 }
 
 std::string LuneTouchCoordinator::display_today_text() const {
