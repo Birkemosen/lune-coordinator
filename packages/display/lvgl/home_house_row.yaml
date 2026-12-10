@@ -39,7 +39,7 @@ obj:
         id: page_home_house_temp
         x: 18
         y: 16
-        width: 200
+        width: 170
         height: 56
         text: "--,-°"
         text_color: ${lds_fg}
@@ -50,7 +50,7 @@ obj:
         id: page_home_house_target
         x: 18
         y: 68
-        width: 200
+        width: 170
         height: 22
         text: ""
         text_color: ${lds_muted}
@@ -60,9 +60,9 @@ obj:
     # Nu (LDS DESIGN.md 13.3): status her og nu i stedet for en 24-t graf.
     - label:
         id: page_home_now_label
-        x: 238
+        x: 660
         y: 6
-        width: 304
+        width: 314
         height: 20
         text: "Næste opvarmning"
         text_color: ${lds_muted}
@@ -71,10 +71,10 @@ obj:
         bg_opa: 0%
     - label:
         id: page_home_now_value
-        x: 238
-        y: 26
-        width: 304
-        height: 26
+        x: 660
+        y: 24
+        width: 314
+        height: 36
         text: "—"
         text_color: ${lds_fg}
         text_font: lds_font_md
@@ -82,9 +82,9 @@ obj:
         bg_opa: 0%
     - label:
         id: page_home_now_cold
-        x: 238
-        y: 56
-        width: 304
+        x: 660
+        y: 58
+        width: 314
         height: 20
         text: ""
         text_color: ${lds_muted}
@@ -93,7 +93,19 @@ obj:
         bg_opa: 0%
     - obj:
         id: page_home_house_sep
-        x: 554
+        x: 338
+        y: 14
+        width: 1
+        height: 62
+        bg_color: ${lds_line}
+        bg_opa: COVER
+        border_width: 0
+        pad_all: 0
+        scrollable: false
+        clickable: false
+    - obj:
+        id: page_home_house_sep2
+        x: 642
         y: 14
         width: 1
         height: 62
@@ -107,20 +119,20 @@ obj:
     # hvad der er galt med forbindelsen — og frem/retur som to tal med hver sin label.
     - label:
         id: page_home_house_hs_label
-        x: 574
-        y: 6
-        width: 196
-        height: 22
+        x: 356
+        y: 8
+        width: 270
+        height: 32
         text: "Varmepumpe"
         text_color: ${lds_muted}
-        text_font: lds_font_xs
+        text_font: lds_font_sm
         long_mode: dot
         bg_opa: 0%
     - label:
         id: page_home_hs_flow_cap
-        x: 574
-        y: 26
-        width: 60
+        x: 196
+        y: 22
+        width: 52
         height: 20
         text: "Frem"
         text_color: ${lds_muted}
@@ -128,9 +140,9 @@ obj:
         bg_opa: 0%
     - label:
         id: page_home_hs_ret_cap
-        x: 636
-        y: 26
-        width: 60
+        x: 196
+        y: 50
+        width: 52
         height: 20
         text: "Retur"
         text_color: ${lds_muted}
@@ -138,9 +150,9 @@ obj:
         bg_opa: 0%
     - label:
         id: page_home_hs_flow
-        x: 574
-        y: 42
-        width: 62
+        x: 250
+        y: 16
+        width: 76
         height: 28
         text: "--,-°"
         text_color: ${lds_fg}
@@ -149,9 +161,9 @@ obj:
         bg_opa: 0%
     - label:
         id: page_home_hs_ret
-        x: 636
-        y: 42
-        width: 62
+        x: 250
+        y: 44
+        width: 76
         height: 28
         text: "--,-°"
         text_color: ${lds_fg}
@@ -160,9 +172,9 @@ obj:
         bg_opa: 0%
     - label:
         id: page_home_house_hs_pump
-        x: 574
-        y: 68
-        width: 190
+        x: 356
+        y: 38
+        width: 270
         height: 22
         text: ""
         text_color: ${lds_muted}
@@ -171,26 +183,26 @@ obj:
         bg_opa: 0%
     - obj:
         id: page_home_house_msg
-        x: 784
-        y: 11
-        width: 190
-        height: 68
+        x: 356
+        y: 58
+        width: 270
+        height: 24
         bg_color: ${lds_info_bg}
-        bg_opa: COVER
+        bg_opa: 0%
         border_width: 0
-        radius: 12
+        radius: 0
         pad_all: 0
         scrollable: false
         clickable: false
         widgets:
           - label:
               id: page_home_house_msg_text
-              x: 12
-              y: 14
-              width: 166
-              height: 40
+              x: 0
+              y: 0
+              width: 270
+              height: 22
               text: ""
               text_color: ${lds_info}
               text_font: lds_font_xs
-              long_mode: wrap
+              long_mode: dot
               bg_opa: 0%

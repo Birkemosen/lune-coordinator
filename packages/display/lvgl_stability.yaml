@@ -390,7 +390,6 @@ text_sensor:
             const uint32_t c_accent = light ? ${lds_light_accent} : ${lds_accent};
             const uint32_t c_accent_ink = light ? ${lds_light_accent_ink} : ${lds_accent_ink};
             const uint32_t c_info = light ? ${lds_light_info} : ${lds_info};
-            const uint32_t c_info_bg = light ? ${lds_light_info_bg} : ${lds_info_bg};
             const uint32_t c_warn = light ? ${lds_light_warn} : ${lds_warn};
             const uint32_t c_danger = light ? ${lds_light_danger} : ${lds_danger};
             const uint32_t c_danger_bg = light ? ${lds_light_danger_bg} : ${lds_danger_bg};
@@ -427,7 +426,7 @@ text_sensor:
               set_bg_color(id(page_home), lv_color_hex(c_bg), LV_PART_MAIN);
               set_bg_color(id(page_home_house), lv_color_hex(c_card), LV_PART_MAIN);
               set_bg_color(id(page_home_house_sep), lv_color_hex(c_line), LV_PART_MAIN);
-              set_bg_color(id(page_home_house_msg), lv_color_hex(c_info_bg), LV_PART_MAIN);
+              set_bg_color(id(page_home_house_sep2), lv_color_hex(c_line), LV_PART_MAIN);
               set_text_color(id(page_home_house_label), lv_color_hex(c_muted), LV_PART_MAIN);
               set_text_color(id(page_home_house_calling), lv_color_hex(c_accent_ink), LV_PART_MAIN);
               set_text_color(id(page_home_house_temp), lv_color_hex(c_fg), LV_PART_MAIN);
@@ -596,21 +595,14 @@ text_sensor:
                 set_text_color(id(page_home_house_hs_label),
                                             lv_color_hex(sev == 3 ? c_danger : (sev == 2 ? c_warn : c_muted)), LV_PART_MAIN);
               }
-              // What Touch does because of the weather (preload, charge, solar hold-off).
-              // The weather itself is in the status bar; nothing to say = no box.
+              // What Touch does because of the weather (preload, charge, solar hold-off), as the
+              // heat-source column's third line; the weather itself is in the status bar.
               const std::string wx_msg = id(lune_touch_app).display_weather_message();
               if (!wx_msg.empty()) {
                 set_label(id(page_home_house_msg_text), wx_msg);
                 lv_obj_clear_flag(id(page_home_house_msg), LV_OBJ_FLAG_HIDDEN);
               } else {
                 lv_obj_add_flag(id(page_home_house_msg), LV_OBJ_FLAG_HIDDEN);
-              }
-              // Without a weather message the heat-source block takes the card's full width:
-              // status line and pump to the right edge (the links are in the status bar).
-              {
-                const int right = wx_msg.empty() ? 974 : 770;
-                lv_obj_set_width(id(page_home_house_hs_label), right - 574);
-                lv_obj_set_width(id(page_home_house_hs_pump), right - 574);
               }
 
               // Vejret de næste 24 timer (LDS 13.3): eight cells every 3 hours from the next
