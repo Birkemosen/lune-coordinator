@@ -12232,20 +12232,23 @@ bool LuneTouchCoordinator::display_zone_slot_used(uint8_t node_index, uint8_t zo
   return used;
 }
 
+// Home shows two manifold rows per page (overview rows, i.e. V6s with zones); the page
+// is kept in range when a controller disappears.
 uint8_t LuneTouchCoordinator::display_manifold_page_count() const {
   if (!take_state_lock_(50))
     return 1;
-  const size_t visible_node_count = std::min<size_t>(4, model_.node_count());
-  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((visible_node_count + 1) / 2));
+  uint8_t rows = 0;
+  overview_node_locked_(0, &rows);
   give_state_lock_();
-  return count;
+  return std::max<uint8_t>(1, static_cast<uint8_t>((rows + 1) / 2));
 }
 
 uint8_t LuneTouchCoordinator::display_manifold_page() const {
   if (!take_state_lock_(50))
     return 0;
-  const size_t visible_node_count = std::min<size_t>(4, model_.node_count());
-  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((visible_node_count + 1) / 2));
+  uint8_t rows = 0;
+  overview_node_locked_(0, &rows);
+  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((rows + 1) / 2));
   const uint8_t page = std::min<uint8_t>(display_manifold_page_, count - 1);
   give_state_lock_();
   return page;
@@ -12254,8 +12257,9 @@ uint8_t LuneTouchCoordinator::display_manifold_page() const {
 bool LuneTouchCoordinator::display_set_manifold_page(uint8_t page) {
   if (!take_state_lock_(50))
     return false;
-  const size_t visible_node_count = std::min<size_t>(4, model_.node_count());
-  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((visible_node_count + 1) / 2));
+  uint8_t rows = 0;
+  overview_node_locked_(0, &rows);
+  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((rows + 1) / 2));
   if (page >= count || page == display_manifold_page_) {
     give_state_lock_();
     return false;
@@ -12263,6 +12267,18 @@ bool LuneTouchCoordinator::display_set_manifold_page(uint8_t page) {
   display_manifold_page_ = page;
   give_state_lock_();
   return true;
+}
+
+uint8_t LuneTouchCoordinator::display_page_row_node(uint8_t row) const {
+  if (!take_state_lock_(50))
+    return 0xFF;
+  uint8_t rows = 0;
+  overview_node_locked_(0, &rows);
+  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((rows + 1) / 2));
+  const uint8_t page = std::min<uint8_t>(display_manifold_page_, count - 1);
+  const uint8_t node = row < 2 ? overview_node_locked_(page * 2 + row, nullptr) : 0xFF;
+  give_state_lock_();
+  return node;
 }
 
 std::string LuneTouchCoordinator::display_manifold_text(uint8_t node_index) const {
@@ -19938,36 +19954,50 @@ std::string LuneTouchCoordinator::display_next_heat_text() const {
   return out;
 }
 
-std::string LuneTouchCoordinator::display_price_now_text(uint8_t *tone) const {
-  if (tone != nullptr)
-    *tone = 0;
+uint8_t LuneTouchCoordinator::display_price_hours(float *kr, uint8_t *step, uint8_t count) const {
+  for (uint8_t k = 0; k < count; k++) {
+    kr[k] = NAN;
+    step[k] = 0;
+  }
   int ymd = 0;
   uint16_t minute = 0;
   if (price_rt_ == nullptr || !local_today_(&ymd, &minute))
-    return "";
+    return 0;
   if (!take_state_lock_(50))
-    return "";
-  std::string out;
-  const lune_touch_price::DayPrices &d = price_rt_->today;
-  const int hour = minute / 60;
-  if (d.valid && d.ymd == ymd && hour < 24 && std::isfinite(d.total[hour])) {
-    // Scale as on the web: rank among today's hours, cheap → expensive in 5 steps.
-    int below = 0, count = 0;
+    return 0;
+  const lune_touch_price::DayPrices *d0 = nullptr;
+  const lune_touch_price::DayPrices *d1 = nullptr;
+  if (price_rt_->today.valid && price_rt_->today.ymd == ymd) {
+    d0 = &price_rt_->today;
+    d1 = price_rt_->tomorrow.valid && price_rt_->tomorrow.ymd != ymd ? &price_rt_->tomorrow : nullptr;
+  } else if (price_rt_->tomorrow.valid && price_rt_->tomorrow.ymd == ymd) {
+    d0 = &price_rt_->tomorrow;
+  }
+  // Scale as on the web: an hour's rank among its own day's hours, cheap → dear in 5 steps.
+  auto rank = [](const lune_touch_price::DayPrices &d, int hour) -> uint8_t {
+    int below = 0, n = 0;
     for (int h = 0; h < 24; h++) {
       if (!std::isfinite(d.total[h]))
         continue;
-      count++;
+      n++;
       if (d.total[h] < d.total[hour])
         below++;
     }
-    const int step = count > 0 ? std::clamp(1 + below * 5 / count, 1, 5) : 3;
-    static const char *const WORDS[6] = {"", "meget billig", "billig", "middel", "dyr", "meget dyr"};
-    out = "Elpris nu " + display_decimal_(d.total[hour], 2) + " kr · " + WORDS[step];
-    if (tone != nullptr)
-      *tone = step <= 2 ? 1 : (step == 4 ? 2 : (step == 5 ? 3 : 0));
+    return static_cast<uint8_t>(n > 0 ? std::clamp(1 + below * 5 / n, 1, 5) : 3);
+  };
+  uint8_t known = 0;
+  const int now_hour = minute / 60;
+  for (uint8_t k = 0; k < count && d0 != nullptr; k++) {
+    const int h = now_hour + k;
+    const lune_touch_price::DayPrices *d = h < 24 ? d0 : d1;
+    if (d == nullptr || h >= 48 || !std::isfinite(d->total[h % 24]))
+      break;  // unpublished: the bars stop here
+    kr[k] = d->total[h % 24];
+    step[k] = rank(*d, h % 24);
+    known = k + 1;
   }
   give_state_lock_();
-  return out;
+  return known;
 }
 
 std::string LuneTouchCoordinator::display_today_text() const {

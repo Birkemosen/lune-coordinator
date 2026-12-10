@@ -622,6 +622,8 @@ class LuneTouchCoordinator : public esphome::Component {
   uint8_t display_manifold_page() const;
   uint8_t display_manifold_page_count() const;
   bool display_set_manifold_page(uint8_t page);
+  /// The overview node shown in row 0 or 1 of the current Home page (0xFF: none).
+  uint8_t display_page_row_node(uint8_t row) const;
   std::string display_manifold_text(uint8_t node_index) const;
   std::string display_zone_cell_text(uint8_t node_index, uint8_t zone_index) const;
   std::string display_zone_name_text(uint8_t node_index, uint8_t zone_index) const;
@@ -642,7 +644,10 @@ class LuneTouchCoordinator : public esphome::Component {
   std::string display_heat_source_name() const;
   std::string display_heat_source_status_text(uint8_t *severity) const;
   std::string display_next_heat_text() const;
-  std::string display_price_now_text(uint8_t *tone) const;
+  /// Wall screen price bars: the all-in price (kr/kWh) for this hour and the next ones,
+  /// and each hour's step on its own day's scale (1 very cheap … 5 very dear). Returns how
+  /// many hours from now are known (stops at the first unpublished hour).
+  uint8_t display_price_hours(float *kr, uint8_t *step, uint8_t count) const;
   std::string display_today_text() const;
   std::string display_circulation_flow_text() const;
   std::string display_circulation_head_text() const;
