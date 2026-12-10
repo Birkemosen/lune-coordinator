@@ -161,6 +161,46 @@ text_sensor:
               if (current == nullptr || value != current)
                 lv_label_set_text(label, value.c_str());
             };
+            // LVGL 9 redraws an object on every lv_obj_set_style_*() call, even when the
+            // value is unchanged. This pass restyles every card, row and tile, so each
+            // changed token redrew the whole 1024x600 screen (~0.5 s of rendering into
+            // PSRAM every 5 s). That PSRAM traffic starves the RGB bounce-buffer refill
+            // and the panel shows stale lines as horizontal streaks under the text. Set a
+            // local style only when it differs, as lv_obj_set_x/size/flags already do.
+            const auto style_color = [](lv_obj_t *o, lv_style_prop_t p, lv_color_t c, lv_style_selector_t s) {
+              lv_style_value_t cur;
+              if (lv_obj_get_local_style_prop(o, p, &cur, s) == LV_STYLE_RES_FOUND && lv_color_eq(cur.color, c))
+                return;
+              lv_style_value_t v{};
+              v.color = c;
+              lv_obj_set_local_style_prop(o, p, v, s);
+            };
+            const auto style_num = [](lv_obj_t *o, lv_style_prop_t p, int32_t n, lv_style_selector_t s) {
+              lv_style_value_t cur;
+              if (lv_obj_get_local_style_prop(o, p, &cur, s) == LV_STYLE_RES_FOUND && cur.num == n)
+                return;
+              lv_style_value_t v{};
+              v.num = n;
+              lv_obj_set_local_style_prop(o, p, v, s);
+            };
+            const auto set_text_color = [&](lv_obj_t *o, lv_color_t c, lv_style_selector_t s) { style_color(o, LV_STYLE_TEXT_COLOR, c, s); };
+            const auto set_bg_color = [&](lv_obj_t *o, lv_color_t c, lv_style_selector_t s) { style_color(o, LV_STYLE_BG_COLOR, c, s); };
+            const auto set_border_color = [&](lv_obj_t *o, lv_color_t c, lv_style_selector_t s) { style_color(o, LV_STYLE_BORDER_COLOR, c, s); };
+            const auto set_arc_color = [&](lv_obj_t *o, lv_color_t c, lv_style_selector_t s) { style_color(o, LV_STYLE_ARC_COLOR, c, s); };
+            const auto set_bg_opa = [&](lv_obj_t *o, int32_t n, lv_style_selector_t s) { style_num(o, LV_STYLE_BG_OPA, n, s); };
+            const auto set_opa = [&](lv_obj_t *o, int32_t n, lv_style_selector_t s) { style_num(o, LV_STYLE_OPA, n, s); };
+            const auto set_text_align = [&](lv_obj_t *o, int32_t n, lv_style_selector_t s) { style_num(o, LV_STYLE_TEXT_ALIGN, n, s); };
+            const auto set_radius = [&](lv_obj_t *o, int32_t n, lv_style_selector_t s) { style_num(o, LV_STYLE_RADIUS, n, s); };
+            const auto set_border_width = [&](lv_obj_t *o, int32_t n, lv_style_selector_t s) { style_num(o, LV_STYLE_BORDER_WIDTH, n, s); };
+            const auto set_text_font = [](lv_obj_t *o, const esphome::font::Font *font, lv_style_selector_t s) {
+              const lv_font_t *f = font->get_lv_font();
+              lv_style_value_t cur;
+              if (lv_obj_get_local_style_prop(o, LV_STYLE_TEXT_FONT, &cur, s) == LV_STYLE_RES_FOUND && cur.ptr == f)
+                return;
+              lv_style_value_t v{};
+              v.ptr = f;
+              lv_obj_set_local_style_prop(o, LV_STYLE_TEXT_FONT, v, s);
+            };
             static uint8_t previous_active_page = 255;
             lv_obj_t *pages[3] = {
               id(page_home), id(page_zone_detail), id(page_settings)
@@ -378,34 +418,34 @@ text_sensor:
             };
             for (uint8_t bar = 0; bar < 5; bar++) {
               const uint32_t color = bar < wifi_bars ? wifi_on : wifi_off;
-              lv_obj_set_style_arc_color(wifi_icons[bar], lv_color_hex(color), LV_PART_MAIN);
-              lv_obj_set_style_arc_color(wifi_icons[bar], lv_color_hex(color), LV_PART_INDICATOR);
+              set_arc_color(wifi_icons[bar], lv_color_hex(color), LV_PART_MAIN);
+              set_arc_color(wifi_icons[bar], lv_color_hex(color), LV_PART_INDICATOR);
             }
 
             // Overview Home2/Home4
             if (active_page == 0) {
-              lv_obj_set_style_bg_color(id(page_home), lv_color_hex(c_bg), LV_PART_MAIN);
-              lv_obj_set_style_bg_color(id(page_home_house), lv_color_hex(c_card), LV_PART_MAIN);
-              lv_obj_set_style_bg_color(id(page_home_house_sep), lv_color_hex(c_line), LV_PART_MAIN);
-              lv_obj_set_style_bg_color(id(page_home_house_msg), lv_color_hex(c_info_bg), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_house_label), lv_color_hex(c_muted), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_house_calling), lv_color_hex(c_accent_ink), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_house_temp), lv_color_hex(c_fg), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_house_target), lv_color_hex(c_muted), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_now_label), lv_color_hex(c_muted), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_now_value), lv_color_hex(c_fg), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_now_cold), lv_color_hex(c_muted), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_house_hs_label), lv_color_hex(c_muted), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_hs_flow_cap), lv_color_hex(c_muted), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_hs_ret_cap), lv_color_hex(c_muted), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_hs_flow), lv_color_hex(c_fg), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_hs_ret), lv_color_hex(c_fg), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_house_hs_pump), lv_color_hex(c_muted), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_house_msg_text), lv_color_hex(c_info), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_clock), lv_color_hex(c_fg), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_date), lv_color_hex(c_muted), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_wx_temp), lv_color_hex(c_fg), LV_PART_MAIN);
-              lv_obj_set_style_text_color(id(page_home_wx_wind), lv_color_hex(c_info), LV_PART_MAIN);
+              set_bg_color(id(page_home), lv_color_hex(c_bg), LV_PART_MAIN);
+              set_bg_color(id(page_home_house), lv_color_hex(c_card), LV_PART_MAIN);
+              set_bg_color(id(page_home_house_sep), lv_color_hex(c_line), LV_PART_MAIN);
+              set_bg_color(id(page_home_house_msg), lv_color_hex(c_info_bg), LV_PART_MAIN);
+              set_text_color(id(page_home_house_label), lv_color_hex(c_muted), LV_PART_MAIN);
+              set_text_color(id(page_home_house_calling), lv_color_hex(c_accent_ink), LV_PART_MAIN);
+              set_text_color(id(page_home_house_temp), lv_color_hex(c_fg), LV_PART_MAIN);
+              set_text_color(id(page_home_house_target), lv_color_hex(c_muted), LV_PART_MAIN);
+              set_text_color(id(page_home_now_label), lv_color_hex(c_muted), LV_PART_MAIN);
+              set_text_color(id(page_home_now_value), lv_color_hex(c_fg), LV_PART_MAIN);
+              set_text_color(id(page_home_now_cold), lv_color_hex(c_muted), LV_PART_MAIN);
+              set_text_color(id(page_home_house_hs_label), lv_color_hex(c_muted), LV_PART_MAIN);
+              set_text_color(id(page_home_hs_flow_cap), lv_color_hex(c_muted), LV_PART_MAIN);
+              set_text_color(id(page_home_hs_ret_cap), lv_color_hex(c_muted), LV_PART_MAIN);
+              set_text_color(id(page_home_hs_flow), lv_color_hex(c_fg), LV_PART_MAIN);
+              set_text_color(id(page_home_hs_ret), lv_color_hex(c_fg), LV_PART_MAIN);
+              set_text_color(id(page_home_house_hs_pump), lv_color_hex(c_muted), LV_PART_MAIN);
+              set_text_color(id(page_home_house_msg_text), lv_color_hex(c_info), LV_PART_MAIN);
+              set_text_color(id(page_home_clock), lv_color_hex(c_fg), LV_PART_MAIN);
+              set_text_color(id(page_home_date), lv_color_hex(c_muted), LV_PART_MAIN);
+              set_text_color(id(page_home_wx_temp), lv_color_hex(c_fg), LV_PART_MAIN);
+              set_text_color(id(page_home_wx_wind), lv_color_hex(c_info), LV_PART_MAIN);
 
               // Clock + date from SNTP
               auto now = id(sntp_time).now();
@@ -465,8 +505,8 @@ text_sensor:
               const std::string problem = id(lune_touch_app).display_problem_text();
               if (has_problem && !problem.empty()) {
                 lv_obj_clear_flag(id(page_home_fault_pill), LV_OBJ_FLAG_HIDDEN);
-                lv_obj_set_style_bg_color(id(page_home_fault_pill), lv_color_hex(c_danger_bg), LV_PART_MAIN);
-                lv_obj_set_style_text_color(id(page_home_fault_text), lv_color_hex(c_danger), LV_PART_MAIN);
+                set_bg_color(id(page_home_fault_pill), lv_color_hex(c_danger_bg), LV_PART_MAIN);
+                set_text_color(id(page_home_fault_text), lv_color_hex(c_danger), LV_PART_MAIN);
                 set_label(id(page_home_fault_text), problem);
               } else {
                 lv_obj_add_flag(id(page_home_fault_pill), LV_OBJ_FLAG_HIDDEN);
@@ -496,7 +536,7 @@ text_sensor:
                 uint8_t tone = 0;
                 set_label(id(page_home_now_price), id(lune_touch_app).display_price_now_text(&tone));
                 const uint32_t c_ok_p = light ? ${lds_light_ok} : ${lds_ok};
-                lv_obj_set_style_text_color(id(page_home_now_price),
+                set_text_color(id(page_home_now_price),
                                             lv_color_hex(tone == 1 ? c_ok_p : (tone == 2 ? c_warn : (tone == 3 ? c_danger : c_muted))), LV_PART_MAIN);
               }
               set_label(id(page_home_now_cold), id(lune_touch_app).display_today_text());
@@ -536,14 +576,14 @@ text_sensor:
                 };
                 const uint8_t asgard_st = id(lune_touch_app).display_asgard_status();
                 const uint8_t odin_st = id(lune_touch_app).display_odin_status();
-                lv_obj_set_style_bg_color(id(page_home_hs_asgard_dot), lv_color_hex(status_color(asgard_st)), LV_PART_MAIN);
-                lv_obj_set_style_bg_color(id(page_home_hs_odin_dot), lv_color_hex(status_color(odin_st)), LV_PART_MAIN);
+                set_bg_color(id(page_home_hs_asgard_dot), lv_color_hex(status_color(asgard_st)), LV_PART_MAIN);
+                set_bg_color(id(page_home_hs_odin_dot), lv_color_hex(status_color(odin_st)), LV_PART_MAIN);
                 set_label(id(page_home_hs_src_label), id(lune_touch_app).display_heat_source_name());
-                lv_obj_set_style_text_color(id(page_home_hs_src_label), lv_color_hex(asgard_st == 0 ? c_faint : c_muted), LV_PART_MAIN);
-                lv_obj_set_style_text_color(id(page_home_hs_odin_label), lv_color_hex(odin_st == 0 ? c_faint : c_muted), LV_PART_MAIN);
+                set_text_color(id(page_home_hs_src_label), lv_color_hex(asgard_st == 0 ? c_faint : c_muted), LV_PART_MAIN);
+                set_text_color(id(page_home_hs_odin_label), lv_color_hex(odin_st == 0 ? c_faint : c_muted), LV_PART_MAIN);
                 uint8_t sev = 0;
                 set_label(id(page_home_house_hs_label), id(lune_touch_app).display_heat_source_status_text(&sev));
-                lv_obj_set_style_text_color(id(page_home_house_hs_label),
+                set_text_color(id(page_home_house_hs_label),
                                             lv_color_hex(sev == 3 ? c_danger : (sev == 2 ? c_warn : c_muted)), LV_PART_MAIN);
               }
               // What Touch does because of the weather (preload, charge, solar hold-off).
@@ -590,7 +630,7 @@ text_sensor:
                   {id(page_home_fx_7_sky_0), id(page_home_fx_7_sky_1), id(page_home_fx_7_sky_2), id(page_home_fx_7_sky_3), id(page_home_fx_7_sky_4), id(page_home_fx_7_sky_5), id(page_home_fx_7_sky_6)}};
                 if (node_count <= 2 && id(lune_touch_app).display_forecast_hour_temp(0) != "--") {
                   fx_show = true;
-                  lv_obj_set_style_bg_color(id(page_home_fx), lv_color_hex(c_card), LV_PART_MAIN);
+                  set_bg_color(id(page_home_fx), lv_color_hex(c_card), LV_PART_MAIN);
                   for (uint8_t i = 0; i < 8; i++) {
                     const uint8_t h = i * 3;
                     std::string temp = id(lune_touch_app).display_forecast_hour_temp(h);
@@ -613,10 +653,10 @@ text_sensor:
                     set_label(fx_hour[i], hour);
                     set_label(fx_temp[i], ok ? temp : "");
                     set_label(fx_wind[i], wind);
-                    lv_obj_set_style_text_color(fx_hour[i], lv_color_hex(c_muted), LV_PART_MAIN);
-                    lv_obj_set_style_text_color(fx_temp[i], lv_color_hex(c_fg), LV_PART_MAIN);
-                    lv_obj_set_style_text_color(fx_wind[i], lv_color_hex(c_info), LV_PART_MAIN);
-                    lv_obj_set_style_bg_color(fx_rule[i], lv_color_hex(c_line), LV_PART_MAIN);
+                    set_text_color(fx_hour[i], lv_color_hex(c_muted), LV_PART_MAIN);
+                    set_text_color(fx_temp[i], lv_color_hex(c_fg), LV_PART_MAIN);
+                    set_text_color(fx_wind[i], lv_color_hex(c_info), LV_PART_MAIN);
+                    set_bg_color(fx_rule[i], lv_color_hex(c_line), LV_PART_MAIN);
                     const uint8_t sky = ok ? id(lune_touch_app).display_forecast_hour_sky(h) : 0xFF;
                     for (uint8_t k = 0; k < 7; k++) {
                       if (k == sky)
@@ -659,7 +699,7 @@ text_sensor:
                 lv_obj_clear_flag(mrows[node], LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_pos(mrows[node], 16, row_y);
                 lv_obj_set_size(mrows[node], 992, row_h);
-                lv_obj_set_style_bg_color(mrows[node], lv_color_hex(c_card), LV_PART_MAIN);
+                set_bg_color(mrows[node], lv_color_hex(c_card), LV_PART_MAIN);
 
                 // Manifold HEAD
                 std::string mtext = id(lune_touch_app).display_manifold_text(mnode);
@@ -668,9 +708,9 @@ text_sensor:
                 if (nl != std::string::npos)
                   mname = mtext.substr(0, nl);
                 set_label(mrow_names[node], mname);
-                lv_obj_set_style_text_font(mrow_names[node],
+                set_text_font(mrow_names[node],
                     large ? id(lds_font_md) : id(lds_font_sm), LV_PART_MAIN);
-                lv_obj_set_style_text_color(mrow_names[node], lv_color_hex(c_fg), LV_PART_MAIN);
+                set_text_color(mrow_names[node], lv_color_hex(c_fg), LV_PART_MAIN);
                 // «M1 · 192.168.20.13»: the controller's address as small text.
                 const std::string mip = id(lune_touch_app).display_manifold_ip(mnode);
                 char mid_buf[48];
@@ -679,11 +719,11 @@ text_sensor:
                 else
                   std::snprintf(mid_buf, sizeof(mid_buf), "M%u · %s", static_cast<unsigned>(node + 1), mip.c_str());
                 set_label(mrow_mids[node], mid_buf);
-                lv_obj_set_style_text_color(mrow_mids[node], lv_color_hex(c_muted), LV_PART_MAIN);
+                set_text_color(mrow_mids[node], lv_color_hex(c_muted), LV_PART_MAIN);
                 const std::string flow = strip_c(id(lune_touch_app).display_controller_flow_text(mnode));
                 const std::string ret = strip_c(id(lune_touch_app).display_controller_return_text(mnode));
                 set_label(mrow_flows[node], flow + "° → " + ret + "°");
-                lv_obj_set_style_text_color(mrow_flows[node], lv_color_hex(c_muted), LV_PART_MAIN);
+                set_text_color(mrow_flows[node], lv_color_hex(c_muted), LV_PART_MAIN);
 
                 float flow_f = NAN, ret_f = NAN;
                 {
@@ -703,7 +743,7 @@ text_sensor:
                     if (*p == '.') *p = ',';
                   set_label(mrow_dts[node], dtbuf);
                   lv_obj_clear_flag(mrow_dts[node], LV_OBJ_FLAG_HIDDEN);
-                  lv_obj_set_style_text_color(mrow_dts[node], lv_color_hex(c_muted), LV_PART_MAIN);
+                  set_text_color(mrow_dts[node], lv_color_hex(c_muted), LV_PART_MAIN);
                 } else {
                   lv_obj_add_flag(mrow_dts[node], LV_OBJ_FLAG_HIDDEN);
                 }
@@ -718,13 +758,13 @@ text_sensor:
                   char sb[24];
                   std::snprintf(sb, sizeof(sb), "● %u fejl", static_cast<unsigned>(m_fault));
                   set_label(mrow_status[node], sb);
-                  lv_obj_set_style_text_color(mrow_status[node], lv_color_hex(c_danger), LV_PART_MAIN);
+                  set_text_color(mrow_status[node], lv_color_hex(c_danger), LV_PART_MAIN);
                 } else if (m_call > 0) {
                   set_label(mrow_status[node], "● Kalder");
-                  lv_obj_set_style_text_color(mrow_status[node], lv_color_hex(c_accent_ink), LV_PART_MAIN);
+                  set_text_color(mrow_status[node], lv_color_hex(c_accent_ink), LV_PART_MAIN);
                 } else {
                   set_label(mrow_status[node], "● Hviler");
-                  lv_obj_set_style_text_color(mrow_status[node], lv_color_hex(c_muted), LV_PART_MAIN);
+                  set_text_color(mrow_status[node], lv_color_hex(c_muted), LV_PART_MAIN);
                 }
 
                 // Position HEAD labels
@@ -749,13 +789,13 @@ text_sensor:
                   lv_obj_clear_flag(ztile[node][zone], LV_OBJ_FLAG_HIDDEN);
                   lv_obj_set_pos(ztile[node][zone], zx, zy);
                   lv_obj_set_size(ztile[node][zone], tile_w, tile_h);
-                  lv_obj_set_style_radius(ztile[node][zone], large ? 16 : 14, LV_PART_MAIN);
+                  set_radius(ztile[node][zone], large ? 16 : 14, LV_PART_MAIN);
 
                   if (st == 0) {
                     // Empty slot: raised dashed-ish border (solid raised, no text)
-                    lv_obj_set_style_bg_opa(ztile[node][zone], LV_OPA_TRANSP, LV_PART_MAIN);
-                    lv_obj_set_style_border_width(ztile[node][zone], 2, LV_PART_MAIN);
-                    lv_obj_set_style_border_color(ztile[node][zone], lv_color_hex(c_raised), LV_PART_MAIN);
+                    set_bg_opa(ztile[node][zone], LV_OPA_TRANSP, LV_PART_MAIN);
+                    set_border_width(ztile[node][zone], 2, LV_PART_MAIN);
+                    set_border_color(ztile[node][zone], lv_color_hex(c_raised), LV_PART_MAIN);
                     lv_obj_add_flag(zid[node][zone], LV_OBJ_FLAG_HIDDEN);
                     lv_obj_add_flag(zname[node][zone], LV_OBJ_FLAG_HIDDEN);
                     lv_obj_add_flag(ztemp[node][zone], LV_OBJ_FLAG_HIDDEN);
@@ -766,11 +806,11 @@ text_sensor:
                     continue;
                   }
 
-                  lv_obj_set_style_bg_opa(ztile[node][zone], LV_OPA_COVER, LV_PART_MAIN);
-                  lv_obj_set_style_bg_color(ztile[node][zone], lv_color_hex(c_raised), LV_PART_MAIN);
-                  lv_obj_set_style_border_width(ztile[node][zone], 0, LV_PART_MAIN);
+                  set_bg_opa(ztile[node][zone], LV_OPA_COVER, LV_PART_MAIN);
+                  set_bg_color(ztile[node][zone], lv_color_hex(c_raised), LV_PART_MAIN);
+                  set_border_width(ztile[node][zone], 0, LV_PART_MAIN);
                   const lv_opa_t tile_opa = (st == 1) ? LV_OPA_50 : LV_OPA_COVER;
-                  lv_obj_set_style_opa(ztile[node][zone], tile_opa, LV_PART_MAIN);
+                  set_opa(ztile[node][zone], tile_opa, LV_PART_MAIN);
 
                   lv_obj_clear_flag(zid[node][zone], LV_OBJ_FLAG_HIDDEN);
                   lv_obj_clear_flag(zname[node][zone], LV_OBJ_FLAG_HIDDEN);
@@ -781,11 +821,11 @@ text_sensor:
                   std::snprintf(zidbuf, sizeof(zidbuf), "Z%u", static_cast<unsigned>(zone + 1));
                   set_label(zid[node][zone], zidbuf);
                   // TODO(trin2): group chrome Z4–5 when formatter exists
-                  lv_obj_set_style_text_color(zid[node][zone],
+                  set_text_color(zid[node][zone],
                       st == 4 ? lv_color_hex(c_danger) : lv_color_hex(c_muted), LV_PART_MAIN);
                   set_label(zname[node][zone], id(lune_touch_app).display_zone_name_text(mnode, zone));
-                  lv_obj_set_style_text_color(zname[node][zone], lv_color_hex(c_fg), LV_PART_MAIN);
-                  lv_obj_set_style_text_font(zname[node][zone],
+                  set_text_color(zname[node][zone], lv_color_hex(c_fg), LV_PART_MAIN);
+                  set_text_font(zname[node][zone],
                       large ? id(lds_font_sm) : id(lds_font_xs), LV_PART_MAIN);
 
                   std::string traw = id(lune_touch_app).display_zone_temperature_text(mnode, zone);
@@ -801,23 +841,23 @@ text_sensor:
                   }
                   if (st == 4) {
                     set_label(ztemp[node][zone], "Fejl");
-                    lv_obj_set_style_text_color(ztemp[node][zone], lv_color_hex(c_danger), LV_PART_MAIN);
-                    lv_obj_set_style_bg_opa(zset[node][zone], LV_OPA_TRANSP, LV_PART_MAIN);
-                    lv_obj_set_style_text_align(zset[node][zone], LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+                    set_text_color(ztemp[node][zone], lv_color_hex(c_danger), LV_PART_MAIN);
+                    set_bg_opa(zset[node][zone], LV_OPA_TRANSP, LV_PART_MAIN);
+                    set_text_align(zset[node][zone], LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
                     if (large && std::isfinite(tc)) {
                       set_label(zset[node][zone], std::string("Motorfejl · ") + fmt_c(tc, false));
-                      lv_obj_set_style_text_color(zset[node][zone], lv_color_hex(c_danger), LV_PART_MAIN);
+                      set_text_color(zset[node][zone], lv_color_hex(c_danger), LV_PART_MAIN);
                     } else {
                       set_label(zset[node][zone], "");
                     }
                   } else if (st == 1) {
                     set_label(ztemp[node][zone], "Slukket");
-                    lv_obj_set_style_text_color(ztemp[node][zone], lv_color_hex(c_muted), LV_PART_MAIN);
+                    set_text_color(ztemp[node][zone], lv_color_hex(c_muted), LV_PART_MAIN);
                     set_label(zset[node][zone], "");
-                    lv_obj_set_style_bg_opa(zset[node][zone], LV_OPA_TRANSP, LV_PART_MAIN);
+                    set_bg_opa(zset[node][zone], LV_OPA_TRANSP, LV_PART_MAIN);
                   } else {
                     set_label(ztemp[node][zone], fmt_c(tc, false));
-                    lv_obj_set_style_text_color(ztemp[node][zone], lv_color_hex(c_fg), LV_PART_MAIN);
+                    set_text_color(ztemp[node][zone], lv_color_hex(c_fg), LV_PART_MAIN);
                     // Afvigelses-chip (som web): ≤ −1 | ≤ −0,3 | ±0,3 | < +1 | ≥ +1 °C fra målet.
                     if (std::isfinite(tc) && std::isfinite(sc)) {
                       const float d = tc - sc;
@@ -827,19 +867,19 @@ text_sensor:
                       std::snprintf(chip, sizeof(chip), "%s%.1f°", sign, std::fabs(d));
                       for (char *c = chip; *c; c++) if (*c == '.') *c = ',';
                       set_label(zset[node][zone], chip);
-                      lv_obj_set_style_bg_color(zset[node][zone], lv_color_hex(c_dev[k]), LV_PART_MAIN);
-                      lv_obj_set_style_bg_opa(zset[node][zone], LV_OPA_COVER, LV_PART_MAIN);
-                      lv_obj_set_style_radius(zset[node][zone], LV_RADIUS_CIRCLE, LV_PART_MAIN);
-                      lv_obj_set_style_text_align(zset[node][zone], LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-                      lv_obj_set_style_text_color(zset[node][zone],
+                      set_bg_color(zset[node][zone], lv_color_hex(c_dev[k]), LV_PART_MAIN);
+                      set_bg_opa(zset[node][zone], LV_OPA_COVER, LV_PART_MAIN);
+                      set_radius(zset[node][zone], LV_RADIUS_CIRCLE, LV_PART_MAIN);
+                      set_text_align(zset[node][zone], LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+                      set_text_color(zset[node][zone],
                           lv_color_hex(k == 0 ? c_on_dev1 : (k == 2 ? c_fg : c_on_warn_fill)), LV_PART_MAIN);
                       lv_obj_clear_flag(zset[node][zone], LV_OBJ_FLAG_HIDDEN);
                     } else {
                       set_label(zset[node][zone], "");
-                      lv_obj_set_style_bg_opa(zset[node][zone], LV_OPA_TRANSP, LV_PART_MAIN);
+                      set_bg_opa(zset[node][zone], LV_OPA_TRANSP, LV_PART_MAIN);
                     }
                   }
-                  lv_obj_set_style_text_font(ztemp[node][zone],
+                  set_text_font(ztemp[node][zone],
                       large ? id(lds_font_d36) : id(lds_font_d28), LV_PART_MAIN);
 
                   // Layout inside tile
@@ -885,7 +925,7 @@ text_sensor:
                       set_label(zset[node][zone], chip);
                       chip_w = 44;
                       if (temp_w() + 4 + chip_w > inner)
-                        lv_obj_set_style_text_font(ztemp[node][zone], id(lds_font_md), LV_PART_MAIN);
+                        set_text_font(ztemp[node][zone], id(lds_font_md), LV_PART_MAIN);
                     }
                     lv_obj_set_pos(ztemp[node][zone], pad_x, pad_y + 20);
                     lv_obj_set_size(ztemp[node][zone], has_chip ? inner - chip_w - 4 : inner, 36);
@@ -913,7 +953,7 @@ text_sensor:
                       col = c_danger;
                     else if (s < segs)
                       col = c_fg;
-                    lv_obj_set_style_bg_color(zseg[node][zone][s], lv_color_hex(col), LV_PART_MAIN);
+                    set_bg_color(zseg[node][zone][s], lv_color_hex(col), LV_PART_MAIN);
                   }
                 }
               }
@@ -950,8 +990,8 @@ text_sensor:
               set_label(id(page_zone_sub), sub);
 
               if (fault) {
-                lv_obj_set_style_bg_color(id(page_zone_badge), lv_color_hex(${lds_danger_bg}), LV_PART_MAIN);
-                lv_obj_set_style_text_color(id(page_zone_badge_text), lv_color_hex(${lds_danger}), LV_PART_MAIN);
+                set_bg_color(id(page_zone_badge), lv_color_hex(${lds_danger_bg}), LV_PART_MAIN);
+                set_text_color(id(page_zone_badge_text), lv_color_hex(${lds_danger}), LV_PART_MAIN);
                 set_label(id(page_zone_badge_text), "Motorfejl");
                 lv_obj_clear_flag(id(page_zone_fault_box), LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_y(id(page_zone_chart_title), 150);
@@ -959,8 +999,8 @@ text_sensor:
                 lv_obj_set_y(id(page_zone_chart_legend_temp), 150);
                 lv_obj_set_y(id(page_zone_chart), 184);
               } else {
-                lv_obj_set_style_bg_color(id(page_zone_badge), lv_color_hex(${lds_heat_fill}), LV_PART_MAIN);
-                lv_obj_set_style_text_color(id(page_zone_badge_text), lv_color_hex(${lds_on_fill}), LV_PART_MAIN);
+                set_bg_color(id(page_zone_badge), lv_color_hex(${lds_heat_fill}), LV_PART_MAIN);
+                set_text_color(id(page_zone_badge_text), lv_color_hex(${lds_on_fill}), LV_PART_MAIN);
                 set_label(id(page_zone_badge_text), st == 3 ? "Kalder varme" : (st == 1 ? "Slukket" : "Hviler"));
                 lv_obj_add_flag(id(page_zone_fault_box), LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_y(id(page_zone_chart_title), 18);
@@ -1013,7 +1053,7 @@ text_sensor:
               };
               for (int i = 0; i < 3; i++) {
                 const bool on = (id(zone_preset_idx) == i);
-                lv_obj_set_style_bg_color(presets[i],
+                set_bg_color(presets[i],
                     lv_color_hex(on ? ${lds_inv_bg} : ${lds_raised}), LV_PART_MAIN);
               }
 
@@ -1021,7 +1061,7 @@ text_sensor:
               char vbuf[16];
               std::snprintf(vbuf, sizeof(vbuf), "%u %%", static_cast<unsigned>(valve));
               set_label(id(page_zone_valve), vbuf);
-              lv_obj_set_style_text_color(id(page_zone_valve),
+              set_text_color(id(page_zone_valve),
                   lv_color_hex(fault ? ${lds_danger} : ${lds_fg}), LV_PART_MAIN);
 
               // Manifold return as proxy (no per-zone return)
@@ -1098,7 +1138,7 @@ text_sensor:
                     std::snprintf(xbuf, sizeof(xbuf), "%02d", h);
                     set_label(xs[k], xbuf);
                     lv_obj_set_x(xs[k], static_cast<int32_t>(px(i)) - 28);
-                    lv_obj_set_style_text_align(xs[k], LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+                    set_text_align(xs[k], LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
                     k++;
                   }
                   for (; k < 3; k++) lv_obj_add_flag(xs[k], LV_OBJ_FLAG_HIDDEN);
@@ -1107,16 +1147,16 @@ text_sensor:
 
               bool preload_on = false;
               set_label(id(page_zone_preload), id(lune_touch_app).display_selected_room_preload_text(&preload_on));
-              lv_obj_set_style_text_color(id(page_zone_preload),
+              set_text_color(id(page_zone_preload),
                   lv_color_hex(preload_on ? ${lds_info} : ${lds_muted}), LV_PART_MAIN);
               bool sensor_lost = false;
               set_label(id(page_zone_sensor), id(lune_touch_app).display_selected_zone_sensor_text(&sensor_lost));
-              lv_obj_set_style_text_color(id(page_zone_sensor),
+              set_text_color(id(page_zone_sensor),
                   lv_color_hex(sensor_lost ? ${lds_warn} : ${lds_fg}), LV_PART_MAIN);
 
               // Zone active visual (no enable API yet)
               const bool active = (st != 1 && st != 0);
-              lv_obj_set_style_bg_color(id(page_zone_active),
+              set_bg_color(id(page_zone_active),
                   lv_color_hex(active ? ${lds_inv_bg} : ${lds_raised}), LV_PART_MAIN);
               lv_obj_set_x(id(page_zone_active_knob), active ? 52 : 12);
 
@@ -1137,10 +1177,10 @@ text_sensor:
             }
 
             if (active_page == 3) {
-              const auto paint_toggle = [](lv_obj_t *track, lv_obj_t *knob, bool on) {
-                lv_obj_set_style_bg_color(track,
+              const auto paint_toggle = [&](lv_obj_t *track, lv_obj_t *knob, bool on) {
+                set_bg_color(track,
                     lv_color_hex(on ? ${lds_inv_bg} : ${lds_seg_off}), LV_PART_MAIN);
-                lv_obj_set_style_bg_color(knob, lv_color_hex(on ? ${lds_inv_fg} : ${lds_fg}), LV_PART_MAIN);
+                set_bg_color(knob, lv_color_hex(on ? ${lds_inv_fg} : ${lds_fg}), LV_PART_MAIN);
                 lv_obj_set_x(knob, on ? 36 : 4);
               };
               paint_toggle(id(page_settings_weather_track), id(page_settings_weather_knob),
