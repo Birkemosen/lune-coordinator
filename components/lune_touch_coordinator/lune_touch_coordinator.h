@@ -652,6 +652,11 @@ class LuneTouchCoordinator : public esphome::Component {
   /// «Varmepumpe · opvarmer» etc.; severity 2 = a link needs a look, 3 = a link is down;
   /// activity = HS_ACTIVITY_* (UNKNOWN without fresh telemetry or with a link down).
   std::string display_heat_source_status_text(uint8_t *severity, uint8_t *activity = nullptr) const;
+  /// The wall screen's refresh pass holds the state lock across all its reads, so a busy
+  /// lock (forecast commit, poll) skips the pass instead of every read answering «--» and
+  /// the screen flipping to placeholders and back (full redraws, streaks). false = busy.
+  bool display_pass_begin() const { return take_state_lock_(20); }
+  void display_pass_end() const { give_state_lock_(); }
   /// Wall screen «Næste opvarmning»: «Kl. 03–06 · 3,1 kWh», «Nu til kl. 03 · 2,4 kWh», «Ingen de næste 24 t».
   std::string display_next_heat_text() const;
   /// The line below it: today's heating electricity and its cost, «I dag 9,4 kWh · ca. 12 kr».

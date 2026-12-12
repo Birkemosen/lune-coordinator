@@ -156,10 +156,39 @@ text_sensor:
     on_value:
       then:
         - lambda: |-
+            // One consistent read of the model: hold the coordinator's state lock for the whole
+            // pass. When a task has it (forecast commit, poll), skip this pass (the next comes in
+            // 5 s) rather than have each read time out to a «--» placeholder, drawn and then put
+            // back on the next pass.
+            struct PassLock {
+              bool ok;
+              PassLock() : ok(id(lune_touch_app).display_pass_begin()) {}
+              ~PassLock() {
+                if (ok)
+                  id(lune_touch_app).display_pass_end();
+              }
+            } pass_lock;
+            if (!pass_lock.ok) {
+              ESP_LOGD("lune_touch", "refresh pass skipped: state lock busy");
+              return;
+            }
             const auto set_label = [](lv_obj_t *label, const std::string &value) {
               const char *current = lv_label_get_text(label);
-              if (current == nullptr || value != current)
+              if (current == nullptr) {
                 lv_label_set_text(label, value.c_str());
+                return;
+              }
+              if (value == current)
+                return;
+              // A DOTS label that overflows has «...» written into its own text, so an unchanged
+              // long text never equals it and was set (and redrawn) again every pass. Unchanged
+              // = the shown text is the value cut off with the three dots.
+              const size_t n = std::strlen(current);
+              if (lv_label_get_long_mode(label) == LV_LABEL_LONG_MODE_DOTS && n >= 3 &&
+                  std::strcmp(current + n - 3, "...") == 0 && value.size() > n - 3 &&
+                  value.compare(0, n - 3, current, n - 3) == 0)
+                return;
+              lv_label_set_text(label, value.c_str());
             };
             // LVGL 9 redraws an object on every lv_obj_set_style_*() call, even when the
             // value is unchanged. This pass restyles every card, row and tile, so each
@@ -434,7 +463,6 @@ text_sensor:
               set_text_color(id(page_home_now_label), lv_color_hex(c_muted), LV_PART_MAIN);
               set_text_color(id(page_home_now_value), lv_color_hex(c_fg), LV_PART_MAIN);
               set_text_color(id(page_home_now_cold), lv_color_hex(c_muted), LV_PART_MAIN);
-              set_text_color(id(page_home_house_hs_label), lv_color_hex(c_muted), LV_PART_MAIN);
               set_text_color(id(page_home_hs_flow_cap), lv_color_hex(c_muted), LV_PART_MAIN);
               set_text_color(id(page_home_hs_ret_cap), lv_color_hex(c_muted), LV_PART_MAIN);
               set_text_color(id(page_home_hs_flow), lv_color_hex(c_fg), LV_PART_MAIN);
@@ -619,8 +647,9 @@ text_sensor:
               }
 
               // Vejret de næste 24 timer (LDS 13.3): eight cells every 3 hours from the next
-              // whole hour, whenever there is a forecast (two manifold rows per page leave room).
-              bool fx_show = false;
+              // whole hour (two manifold rows per page leave room). The strip always keeps its
+              // place, empty cells until the forecast is in: hiding it moved every manifold row
+              // when the first forecast arrived after boot, a near full-screen redraw (streaks).
               {
                 lv_obj_t *fx_hour[8] = {id(page_home_fx_0_hour), id(page_home_fx_1_hour), id(page_home_fx_2_hour), id(page_home_fx_3_hour),
                                         id(page_home_fx_4_hour), id(page_home_fx_5_hour), id(page_home_fx_6_hour), id(page_home_fx_7_hour)};
@@ -642,8 +671,7 @@ text_sensor:
                   {id(page_home_fx_5_sky_0), id(page_home_fx_5_sky_1), id(page_home_fx_5_sky_2), id(page_home_fx_5_sky_3), id(page_home_fx_5_sky_4), id(page_home_fx_5_sky_5), id(page_home_fx_5_sky_6)},
                   {id(page_home_fx_6_sky_0), id(page_home_fx_6_sky_1), id(page_home_fx_6_sky_2), id(page_home_fx_6_sky_3), id(page_home_fx_6_sky_4), id(page_home_fx_6_sky_5), id(page_home_fx_6_sky_6)},
                   {id(page_home_fx_7_sky_0), id(page_home_fx_7_sky_1), id(page_home_fx_7_sky_2), id(page_home_fx_7_sky_3), id(page_home_fx_7_sky_4), id(page_home_fx_7_sky_5), id(page_home_fx_7_sky_6)}};
-                if (id(lune_touch_app).display_forecast_hour_temp(0) != "--") {
-                  fx_show = true;
+                {
                   set_bg_color(id(page_home_fx), lv_color_hex(c_card), LV_PART_MAIN);
                   for (uint8_t i = 0; i < 8; i++) {
                     const uint8_t h = i * 3;
@@ -695,12 +723,9 @@ text_sensor:
                     }
                   }
                 }
-                if (fx_show)
-                  lv_obj_clear_flag(id(page_home_fx), LV_OBJ_FLAG_HIDDEN);
-                else
-                  lv_obj_add_flag(id(page_home_fx), LV_OBJ_FLAG_HIDDEN);
+                lv_obj_clear_flag(id(page_home_fx), LV_OBJ_FLAG_HIDDEN);
               }
-              const int rows_top = 64 + 90 + 10 + (fx_show ? 80 + 10 : 0);
+              const int rows_top = 64 + 90 + 10 + 80 + 10;
 
               const bool large = rows_here <= 2;
               const int head_w = large ? 150 : 124;

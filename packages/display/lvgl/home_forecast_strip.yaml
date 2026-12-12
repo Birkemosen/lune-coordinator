@@ -2,7 +2,7 @@
 # and the manifold rows, each with that hour's electricity price; shown with a forecast.
 obj:
   id: page_home_fx
-  hidden: true
+  hidden: false
   x: 16
   y: 164
   width: 992

@@ -1962,7 +1962,7 @@ static void planner_fit_yield_() {
 
 
 void LuneTouchCoordinator::setup() {
-  state_lock_ = xSemaphoreCreateMutex();
+  state_lock_ = xSemaphoreCreateRecursiveMutex();
   heat_source_probe_done_ = xSemaphoreCreateBinary();
   init_touch_registry_partition_();
   move_namespace_to_touchreg_(SETTINGS_NAMESPACE);
@@ -2128,12 +2128,14 @@ void LuneTouchCoordinator::dump_config() {
 }
 
 bool LuneTouchCoordinator::take_state_lock_(uint32_t timeout_ms) const {
-  return state_lock_ == nullptr || xSemaphoreTake(state_lock_, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
+  // Recursive: the wall screen's refresh pass holds it across all its display_*() reads
+  // (display_pass_begin), and each read takes it again.
+  return state_lock_ == nullptr || xSemaphoreTakeRecursive(state_lock_, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
 }
 
 void LuneTouchCoordinator::give_state_lock_() const {
   if (state_lock_ != nullptr)
-    xSemaphoreGive(state_lock_);
+    xSemaphoreGiveRecursive(state_lock_);
 }
 
 void LuneTouchCoordinator::log_event_(const char *level, const char *source, const char *message) {
