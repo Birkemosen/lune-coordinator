@@ -622,6 +622,8 @@ class LuneTouchCoordinator : public esphome::Component {
   uint8_t display_manifold_page() const;
   uint8_t display_manifold_page_count() const;
   bool display_set_manifold_page(uint8_t page);
+  /// The overview node shown in row 0 or 1 of the current Home page (0xFF: none).
+  uint8_t display_page_row_node(uint8_t row) const;
   std::string display_manifold_text(uint8_t node_index) const;
   std::string display_zone_cell_text(uint8_t node_index, uint8_t zone_index) const;
   std::string display_zone_name_text(uint8_t node_index, uint8_t zone_index) const;
@@ -640,9 +642,19 @@ class LuneTouchCoordinator : public esphome::Component {
   std::string display_heat_pump_temps_text() const;
   /// "Asgard" for the Asgard adapter, otherwise the generic heat-source name.
   std::string display_heat_source_name() const;
-  std::string display_heat_source_status_text(uint8_t *severity) const;
+  /// What the heat pump does, for the wall screen's status colour.
+  static constexpr uint8_t HS_ACTIVITY_UNKNOWN = 0;
+  static constexpr uint8_t HS_ACTIVITY_RESTING = 1;
+  static constexpr uint8_t HS_ACTIVITY_STARTING = 2;
+  static constexpr uint8_t HS_ACTIVITY_HEATING = 3;
+  static constexpr uint8_t HS_ACTIVITY_HOT_WATER = 4;
+  static constexpr uint8_t HS_ACTIVITY_LEGIONELLA = 5;
+  /// «Varmepumpe · opvarmer» etc.; severity 2 = a link needs a look, 3 = a link is down;
+  /// activity = HS_ACTIVITY_* (UNKNOWN without fresh telemetry or with a link down).
+  std::string display_heat_source_status_text(uint8_t *severity, uint8_t *activity = nullptr) const;
+  /// Wall screen «Næste opvarmning»: «Kl. 03–06 · 3,1 kWh», «Nu til kl. 03 · 2,4 kWh», «Ingen de næste 24 t».
   std::string display_next_heat_text() const;
-  std::string display_price_now_text(uint8_t *tone) const;
+  /// The line below it: today's heating electricity and its cost, «I dag 9,4 kWh · ca. 12 kr».
   std::string display_today_text() const;
   std::string display_circulation_flow_text() const;
   std::string display_circulation_head_text() const;
@@ -662,6 +674,9 @@ class LuneTouchCoordinator : public esphome::Component {
   std::string display_forecast_hour_wind(uint8_t index) const;
   uint8_t display_forecast_hour_sky(uint8_t index) const;
   uint32_t display_forecast_hour_color(uint8_t index) const;
+  /// The all-in electricity price (kr/kWh) of forecast hour `index`, and its step on its own
+  /// day's scale (1 very cheap … 5 very dear); NAN when not published yet.
+  float display_forecast_hour_price(uint8_t index, uint8_t *step) const;
   std::string display_forecast_age_text() const;
   uint32_t display_forecast_age_color() const;
   bool display_problem_visible() const;

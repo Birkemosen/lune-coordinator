@@ -1,11 +1,12 @@
 # One cell of «Vejret de næste 24 timer» (LDS 13.3): time, sky top right, temperature
-# and wind on the line below; a rule on the left of every cell but the first.
+# and wind on the line below, the hour's electricity price under them (coloured cheap →
+# dear); a rule on the left of every cell but the first.
 obj:
   id: page_home_fx_${index}
   x: ${x}
   y: 0
   width: 124
-  height: 66
+  height: 80
   bg_opa: 0%
   border_width: 0
   radius: 0
@@ -19,7 +20,7 @@ obj:
         x: 0
         y: 12
         width: 1
-        height: 42
+        height: 56
         bg_color: ${lds_line}
         bg_opa: COVER
         border_width: 0
@@ -30,7 +31,7 @@ obj:
     - label:
         id: page_home_fx_${index}_hour
         x: 14
-        y: 10
+        y: 8
         width: 68
         height: 20
         text: ""
@@ -43,7 +44,7 @@ obj:
         src: weather_sky_moon
         hidden: true
         x: 84
-        y: 6
+        y: 4
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -54,7 +55,7 @@ obj:
         src: weather_sky_cloud
         hidden: true
         x: 84
-        y: 6
+        y: 4
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -65,7 +66,7 @@ obj:
         src: weather_sky_partly
         hidden: true
         x: 84
-        y: 6
+        y: 4
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -76,7 +77,7 @@ obj:
         src: weather_sky_sun
         hidden: true
         x: 84
-        y: 6
+        y: 4
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -87,7 +88,7 @@ obj:
         src: weather_sky_partly_night
         hidden: true
         x: 84
-        y: 6
+        y: 4
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -98,7 +99,7 @@ obj:
         src: weather_sky_rain
         hidden: true
         x: 84
-        y: 6
+        y: 4
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -109,7 +110,7 @@ obj:
         src: weather_sky_snow
         hidden: true
         x: 84
-        y: 6
+        y: 4
         clickable: false
         bg_opa: 0%
         border_width: 0
@@ -118,7 +119,7 @@ obj:
     - label:
         id: page_home_fx_${index}_temp
         x: 14
-        y: 40
+        y: 32
         width: 44
         height: 20
         text: ""
@@ -129,12 +130,23 @@ obj:
     - label:
         id: page_home_fx_${index}_wind
         x: 56
-        y: 40
+        y: 32
         width: 60
         height: 20
         text: ""
         text_color: ${lds_info}
         text_font: lds_font_xs
         text_align: RIGHT
+        long_mode: clip
+        bg_opa: 0%
+    - label:
+        id: page_home_fx_${index}_price
+        x: 14
+        y: 50
+        width: 102
+        height: 28
+        text: ""
+        text_color: ${lds_muted}
+        text_font: lds_font_sm
         long_mode: clip
         bg_opa: 0%

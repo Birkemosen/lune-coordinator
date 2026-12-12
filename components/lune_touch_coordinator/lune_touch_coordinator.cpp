@@ -860,15 +860,29 @@ bool forecast_display_hour_(const ForecastHourState *hours, uint8_t count, uint8
   return std::isfinite(out->temp_c);
 }
 
+// Whole local hours from the start of the current hour to an hour that starts at
+// timestamp_s (0 = this hour, 1 = the next); INT32_MIN without a valid clock. Counted from
+// the hour start: from now, 22:00 seen at 21:45 truncated to 0 and was labelled «21».
+int forecast_hour_offset_(int64_t timestamp_s, esphome::time::RealTimeClock *clock) {
+  if (clock == nullptr || timestamp_s <= 0)
+    return INT32_MIN;
+  const auto now = clock->now();
+  if (!now.is_valid())
+    return INT32_MIN;
+  const int64_t hour_start = static_cast<int64_t>(now.timestamp) - now.minute * 60 - now.second;
+  const int64_t d = timestamp_s - hour_start;
+  return static_cast<int>(d >= 0 ? d / 3600 : -((-d + 3599) / 3600));
+}
+
 std::string forecast_hour_clock_label_(int64_t timestamp_s, esphome::time::RealTimeClock *clock) {
   char buffer[8] = "--:--";
   if (timestamp_s <= 0)
     return buffer;
   if (clock != nullptr) {
     const auto now = clock->now();
-    if (now.is_valid()) {
-      const int64_t delta_h = (timestamp_s - static_cast<int64_t>(now.timestamp)) / 3600;
-      int hour = static_cast<int>(now.hour) + static_cast<int>(delta_h);
+    const int delta_h = forecast_hour_offset_(timestamp_s, clock);
+    if (now.is_valid() && delta_h != INT32_MIN) {
+      int hour = static_cast<int>(now.hour) + delta_h;
       hour %= 24;
       if (hour < 0)
         hour += 24;
@@ -12232,20 +12246,23 @@ bool LuneTouchCoordinator::display_zone_slot_used(uint8_t node_index, uint8_t zo
   return used;
 }
 
+// Home shows two manifold rows per page (overview rows, i.e. V6s with zones); the page
+// is kept in range when a controller disappears.
 uint8_t LuneTouchCoordinator::display_manifold_page_count() const {
   if (!take_state_lock_(50))
     return 1;
-  const size_t visible_node_count = std::min<size_t>(4, model_.node_count());
-  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((visible_node_count + 1) / 2));
+  uint8_t rows = 0;
+  overview_node_locked_(0, &rows);
   give_state_lock_();
-  return count;
+  return std::max<uint8_t>(1, static_cast<uint8_t>((rows + 1) / 2));
 }
 
 uint8_t LuneTouchCoordinator::display_manifold_page() const {
   if (!take_state_lock_(50))
     return 0;
-  const size_t visible_node_count = std::min<size_t>(4, model_.node_count());
-  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((visible_node_count + 1) / 2));
+  uint8_t rows = 0;
+  overview_node_locked_(0, &rows);
+  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((rows + 1) / 2));
   const uint8_t page = std::min<uint8_t>(display_manifold_page_, count - 1);
   give_state_lock_();
   return page;
@@ -12254,8 +12271,9 @@ uint8_t LuneTouchCoordinator::display_manifold_page() const {
 bool LuneTouchCoordinator::display_set_manifold_page(uint8_t page) {
   if (!take_state_lock_(50))
     return false;
-  const size_t visible_node_count = std::min<size_t>(4, model_.node_count());
-  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((visible_node_count + 1) / 2));
+  uint8_t rows = 0;
+  overview_node_locked_(0, &rows);
+  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((rows + 1) / 2));
   if (page >= count || page == display_manifold_page_) {
     give_state_lock_();
     return false;
@@ -12263,6 +12281,18 @@ bool LuneTouchCoordinator::display_set_manifold_page(uint8_t page) {
   display_manifold_page_ = page;
   give_state_lock_();
   return true;
+}
+
+uint8_t LuneTouchCoordinator::display_page_row_node(uint8_t row) const {
+  if (!take_state_lock_(50))
+    return 0xFF;
+  uint8_t rows = 0;
+  overview_node_locked_(0, &rows);
+  const uint8_t count = std::max<uint8_t>(1, static_cast<uint8_t>((rows + 1) / 2));
+  const uint8_t page = std::min<uint8_t>(display_manifold_page_, count - 1);
+  const uint8_t node = row < 2 ? overview_node_locked_(page * 2 + row, nullptr) : 0xFF;
+  give_state_lock_();
+  return node;
 }
 
 std::string LuneTouchCoordinator::display_manifold_text(uint8_t node_index) const {
@@ -12592,12 +12622,14 @@ uint8_t LuneTouchCoordinator::display_odin_status() const {
 // Heat-source block on the wall display (LDS DESIGN.md 13.3): one line of text — what the
 // heat pump does, or what is wrong with the link — instead of status dots. severity: 0 =
 // normal (muted), 2 = warn, 3 = fault.
-std::string LuneTouchCoordinator::display_heat_source_status_text(uint8_t *severity) const {
+std::string LuneTouchCoordinator::display_heat_source_status_text(uint8_t *severity, uint8_t *activity) const {
   const uint8_t asgard = display_asgard_status();
   const uint8_t odin = display_odin_status();
   const std::string name = display_heat_source_name();
   if (severity != nullptr)
     *severity = 0;
+  if (activity != nullptr)
+    *activity = HS_ACTIVITY_UNKNOWN;
   if (asgard == 3 || odin == 3) {
     if (severity != nullptr)
       *severity = 3;
@@ -12613,8 +12645,12 @@ std::string LuneTouchCoordinator::display_heat_source_status_text(uint8_t *sever
   give_state_lock_();
   if (!fresh)
     return asgard == 0 ? "Varmekilde" : name;
+  const bool prestart = phase == ::lune_touch_hp_phase::Phase::Prestart;
   const char *what = on ? (mode == 1 ? "varmt vand" : (mode == 6 ? "legionella" : "opvarmer"))
-                        : (phase == ::lune_touch_hp_phase::Phase::Prestart ? "starter snart" : "hviler");
+                        : (prestart ? "starter snart" : "hviler");
+  if (activity != nullptr)
+    *activity = on ? (mode == 1 ? HS_ACTIVITY_HOT_WATER : (mode == 6 ? HS_ACTIVITY_LEGIONELLA : HS_ACTIVITY_HEATING))
+                   : (prestart ? HS_ACTIVITY_STARTING : HS_ACTIVITY_RESTING);
   // A link that needs attention says which, after the state (colour is never the only signal).
   std::string out = std::string("Varmepumpe · ") + what;
   if (asgard == 2 || odin == 2) {
@@ -19887,7 +19923,7 @@ void LuneTouchCoordinator::append_valve_flush_json_(char *buffer, size_t capacit
 
 // ---------------------------------------------------------------------------
 // Wall display, house row «Nu» field (LDS DESIGN.md 13.3): status here and now in place of
-// a 24 h chart — Odin's next heat, the price now in words, and the coldest room.
+// a 24 h chart — Odin's next heating block with its kWh, and today's kWh and cost.
 // ---------------------------------------------------------------------------
 namespace {
 std::string display_decimal_(float v, int decimals) {
@@ -19909,7 +19945,7 @@ std::string LuneTouchCoordinator::display_next_heat_text() const {
   if (!take_state_lock_(50))
     return "—";
   const OdinPlanState &o = odin_plan_;
-  std::string out = "Ingen plan fra Odin";
+  std::string out = "Ingen plan";
   if (o.available && o.heat_production_count > 0) {
     const int n = std::min<int>(o.heat_production_count, 24);
     auto heats = [&](int k) { return o.heat_production_horizon[k] > 0.05f || o.energy_horizon[k] > 0.05f; };
@@ -19917,54 +19953,72 @@ std::string LuneTouchCoordinator::display_next_heat_text() const {
     while (a < n && !heats(a))
       a++;
     if (a >= n) {
-      out = "Ingen varme de næste 24 t";
+      out = "Ingen de næste 24 t";
     } else {
       int b = a;
       float heat = 0.0f, el = 0.0f;
       while (b < n && heats(b)) {
-        heat += std::max(0.0f, o.heat_production_horizon[b]);
-        el += std::max(0.0f, o.energy_horizon[b]);
+        if (std::isfinite(o.heat_production_horizon[b]))
+          heat += std::max(0.0f, o.heat_production_horizon[b]);
+        if (std::isfinite(o.energy_horizon[b]))
+          el += std::max(0.0f, o.energy_horizon[b]);
         b++;
       }
+      // The block and its electricity (what it costs), so it is not read against today's
+      // total on the line below (display_today_text); heat only when Odin has no energy.
       char span[40];
       if (a == 0)
-        std::snprintf(span, sizeof(span), "varmer nu til kl. %02d", (hour + b) % 24);
+        std::snprintf(span, sizeof(span), "Nu til kl. %02d", (hour + b) % 24);
       else
-        std::snprintf(span, sizeof(span), "kl. %02d–%02d", (hour + a) % 24, (hour + b) % 24);
-      out = std::string(span) + " · " + (heat > 0.05f ? display_decimal_(heat, 1) + " kWh" : display_decimal_(el, 1) + " kWh el");
+        std::snprintf(span, sizeof(span), "Kl. %02d–%02d", (hour + a) % 24, (hour + b) % 24);
+      out = span;
+      if (el > 0.05f)
+        out += " · " + display_decimal_(el, el >= 10.0f ? 0 : 1) + " kWh";
+      else if (heat > 0.05f)
+        out += " · " + display_decimal_(heat, heat >= 10.0f ? 0 : 1) + " kWh varme";
     }
   }
   give_state_lock_();
   return out;
 }
 
-std::string LuneTouchCoordinator::display_price_now_text(uint8_t *tone) const {
-  if (tone != nullptr)
-    *tone = 0;
+float LuneTouchCoordinator::display_forecast_hour_price(uint8_t index, uint8_t *step) const {
+  if (step != nullptr)
+    *step = 0;
   int ymd = 0;
   uint16_t minute = 0;
   if (price_rt_ == nullptr || !local_today_(&ymd, &minute))
-    return "";
+    return NAN;
   if (!take_state_lock_(50))
-    return "";
-  std::string out;
-  const lune_touch_price::DayPrices &d = price_rt_->today;
-  const int hour = minute / 60;
-  if (d.valid && d.ymd == ymd && hour < 24 && std::isfinite(d.total[hour])) {
-    // Scale as on the web: rank among today's hours, cheap → expensive in 5 steps.
-    int below = 0, count = 0;
-    for (int h = 0; h < 24; h++) {
-      if (!std::isfinite(d.total[h]))
+    return NAN;
+  float out = NAN;
+  ForecastHourState hour{};
+  const int k = forecast_display_hour_(forecast_hours_, forecast_hours_count_, index, &hour)
+                    ? forecast_hour_offset_(hour.timestamp_s, time_)
+                    : INT32_MIN;
+  const int h = k == INT32_MIN ? -1 : minute / 60 + k;  // hour of today, 24.. = tomorrow
+  const lune_touch_price::DayPrices *d0 = nullptr;
+  const lune_touch_price::DayPrices *d1 = nullptr;
+  if (price_rt_->today.valid && price_rt_->today.ymd == ymd) {
+    d0 = &price_rt_->today;
+    d1 = price_rt_->tomorrow.valid && price_rt_->tomorrow.ymd != ymd ? &price_rt_->tomorrow : nullptr;
+  } else if (price_rt_->tomorrow.valid && price_rt_->tomorrow.ymd == ymd) {
+    d0 = &price_rt_->tomorrow;
+  }
+  const lune_touch_price::DayPrices *d = h >= 0 && h < 24 ? d0 : (h >= 24 && h < 48 ? d1 : nullptr);
+  if (d != nullptr && std::isfinite(d->total[h % 24])) {
+    out = d->total[h % 24];
+    // Scale as on the web: the hour's rank among its own day's hours, cheap → dear in 5 steps.
+    int below = 0, n = 0;
+    for (int i = 0; i < 24; i++) {
+      if (!std::isfinite(d->total[i]))
         continue;
-      count++;
-      if (d.total[h] < d.total[hour])
+      n++;
+      if (d->total[i] < out)
         below++;
     }
-    const int step = count > 0 ? std::clamp(1 + below * 5 / count, 1, 5) : 3;
-    static const char *const WORDS[6] = {"", "meget billig", "billig", "middel", "dyr", "meget dyr"};
-    out = "Elpris nu " + display_decimal_(d.total[hour], 2) + " kr · " + WORDS[step];
-    if (tone != nullptr)
-      *tone = step <= 2 ? 1 : (step == 4 ? 2 : (step == 5 ? 3 : 0));
+    if (step != nullptr)
+      *step = static_cast<uint8_t>(n > 0 ? std::clamp(1 + below * 5 / n, 1, 5) : 3);
   }
   give_state_lock_();
   return out;
@@ -19978,31 +20032,31 @@ std::string LuneTouchCoordinator::display_today_text() const {
   if (!take_state_lock_(50))
     return "";
   const OdinPlanState &o = odin_plan_;
-  std::string out;
+  std::string today;
   if (o.available && o.has_today_energy) {
-    // Today's heating as on the web (plan sheet): electricity × price per hour, actual for
-    // the hours gone and plan for the rest, plus the heat it gives.
+    // Today's heating electricity and its cost as on the web (plan sheet): kWh × price per
+    // hour, actual for the hours gone and plan for the rest. Both from the same hours, so
+    // the kWh and the kr on the line belong together.
     const lune_touch_price::DayPrices *d =
         price_rt_ != nullptr && price_rt_->today.valid && price_rt_->today.ymd == ymd ? &price_rt_->today : nullptr;
-    float el = 0.0f, heat = 0.0f, cost = 0.0f;
+    float kwh = 0.0f, cost = 0.0f;
     bool priced = d != nullptr;
     for (int h = 0; h < 24; h++) {
       const float e = o.today_energy_kwh[h];
-      if (std::isfinite(e) && e > 0.0f) {
-        el += e;
-        if (d != nullptr && std::isfinite(d->total[h]))
-          cost += e * d->total[h];
-        else
-          priced = false;
-      }
-      if (std::isfinite(o.today_heat_kwh[h]) && o.today_heat_kwh[h] > 0.0f)
-        heat += o.today_heat_kwh[h];
+      if (!std::isfinite(e) || e <= 0.0f)
+        continue;
+      kwh += e;
+      if (d != nullptr && std::isfinite(d->total[h]))
+        cost += e * d->total[h];
+      else
+        priced = false;
     }
-    out = std::string("I dag ") + (priced ? "ca. " + display_decimal_(cost, cost >= 10.0f ? 0 : 1) + " kr · " : "") +
-          display_decimal_(el, 1) + " kWh el · " + display_decimal_(heat, 0) + " kWh varme";
+    today = "I dag " + display_decimal_(kwh, kwh >= 10.0f ? 0 : 1) + " kWh";
+    if (priced)
+      today += " · ca. " + display_decimal_(cost, cost >= 10.0f ? 0 : 1) + " kr";
   }
   give_state_lock_();
-  return out;
+  return today;
 }
 
 }  // namespace lune_touch_coordinator

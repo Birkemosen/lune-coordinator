@@ -1,12 +1,12 @@
 # «Vejret de næste 24 timer» (LDS 13.3): eight cells every 3 hours between the house row
-# and the manifold rows; shown only with at most 2 rows and a forecast.
+# and the manifold rows, each with that hour's electricity price; shown with a forecast.
 obj:
   id: page_home_fx
   hidden: true
   x: 16
-  y: 178
+  y: 164
   width: 992
-  height: 66
+  height: 80
   bg_color: ${lds_card}
   bg_opa: COVER
   border_width: 0
