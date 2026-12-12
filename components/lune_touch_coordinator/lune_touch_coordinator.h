@@ -652,9 +652,9 @@ class LuneTouchCoordinator : public esphome::Component {
   /// «Varmepumpe · opvarmer» etc.; severity 2 = a link needs a look, 3 = a link is down;
   /// activity = HS_ACTIVITY_* (UNKNOWN without fresh telemetry or with a link down).
   std::string display_heat_source_status_text(uint8_t *severity, uint8_t *activity = nullptr) const;
-  /// Wall screen «Næste opvarmning»: «Nu til kl. 03», «Kl. 03–06», «Ingen de næste 24 t».
+  /// Wall screen «Næste opvarmning»: «Kl. 03–06 · 3,1 kWh», «Nu til kl. 03 · 2,4 kWh», «Ingen de næste 24 t».
   std::string display_next_heat_text() const;
-  /// The line below it: the block's heat and today's cost, «12 kWh · i dag ca. 51 kr».
+  /// The line below it: today's heating electricity and its cost, «I dag 9,4 kWh · ca. 12 kr».
   std::string display_today_text() const;
   std::string display_circulation_flow_text() const;
   std::string display_circulation_head_text() const;

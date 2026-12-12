@@ -19923,7 +19923,7 @@ void LuneTouchCoordinator::append_valve_flush_json_(char *buffer, size_t capacit
 
 // ---------------------------------------------------------------------------
 // Wall display, house row «Nu» field (LDS DESIGN.md 13.3): status here and now in place of
-// a 24 h chart — Odin's next heat, the price now in words, and the coldest room.
+// a 24 h chart — Odin's next heating block with its kWh, and today's kWh and cost.
 // ---------------------------------------------------------------------------
 namespace {
 std::string display_decimal_(float v, int decimals) {
@@ -19956,15 +19956,26 @@ std::string LuneTouchCoordinator::display_next_heat_text() const {
       out = "Ingen de næste 24 t";
     } else {
       int b = a;
-      while (b < n && heats(b))
+      float heat = 0.0f, el = 0.0f;
+      while (b < n && heats(b)) {
+        if (std::isfinite(o.heat_production_horizon[b]))
+          heat += std::max(0.0f, o.heat_production_horizon[b]);
+        if (std::isfinite(o.energy_horizon[b]))
+          el += std::max(0.0f, o.energy_horizon[b]);
         b++;
-      // Wall screen headline, short: the block's heat is on the line below (display_today_text).
+      }
+      // The block and its electricity (what it costs), so it is not read against today's
+      // total on the line below (display_today_text); heat only when Odin has no energy.
       char span[40];
       if (a == 0)
         std::snprintf(span, sizeof(span), "Nu til kl. %02d", (hour + b) % 24);
       else
         std::snprintf(span, sizeof(span), "Kl. %02d–%02d", (hour + a) % 24, (hour + b) % 24);
       out = span;
+      if (el > 0.05f)
+        out += " · " + display_decimal_(el, el >= 10.0f ? 0 : 1) + " kWh";
+      else if (heat > 0.05f)
+        out += " · " + display_decimal_(heat, heat >= 10.0f ? 0 : 1) + " kWh varme";
     }
   }
   give_state_lock_();
@@ -20021,50 +20032,31 @@ std::string LuneTouchCoordinator::display_today_text() const {
   if (!take_state_lock_(50))
     return "";
   const OdinPlanState &o = odin_plan_;
-  std::string next, today;
-  // The next heating block's heat (or electricity), as display_next_heat_text finds the block.
-  if (o.available && o.heat_production_count > 0) {
-    const int n = std::min<int>(o.heat_production_count, 24);
-    auto heats = [&](int k) { return o.heat_production_horizon[k] > 0.05f || o.energy_horizon[k] > 0.05f; };
-    int k = 0;
-    while (k < n && !heats(k))
-      k++;
-    float heat = 0.0f, el = 0.0f;
-    for (; k < n && heats(k); k++) {
-      heat += std::max(0.0f, o.heat_production_horizon[k]);
-      el += std::max(0.0f, o.energy_horizon[k]);
-    }
-    if (heat > 0.05f)
-      next = display_decimal_(heat, heat >= 10.0f ? 0 : 1) + " kWh";
-    else if (el > 0.05f)
-      next = display_decimal_(el, el >= 10.0f ? 0 : 1) + " kWh el";
-  }
+  std::string today;
   if (o.available && o.has_today_energy) {
-    // Today's heating cost as on the web (plan sheet): electricity × price per hour, actual
-    // for the hours gone and plan for the rest.
+    // Today's heating electricity and its cost as on the web (plan sheet): kWh × price per
+    // hour, actual for the hours gone and plan for the rest. Both from the same hours, so
+    // the kWh and the kr on the line belong together.
     const lune_touch_price::DayPrices *d =
         price_rt_ != nullptr && price_rt_->today.valid && price_rt_->today.ymd == ymd ? &price_rt_->today : nullptr;
-    float cost = 0.0f;
+    float kwh = 0.0f, cost = 0.0f;
     bool priced = d != nullptr;
     for (int h = 0; h < 24; h++) {
       const float e = o.today_energy_kwh[h];
       if (!std::isfinite(e) || e <= 0.0f)
         continue;
+      kwh += e;
       if (d != nullptr && std::isfinite(d->total[h]))
         cost += e * d->total[h];
       else
         priced = false;
     }
+    today = "I dag " + display_decimal_(kwh, kwh >= 10.0f ? 0 : 1) + " kWh";
     if (priced)
-      today = "i dag ca. " + display_decimal_(cost, cost >= 10.0f ? 0 : 1) + " kr";
+      today += " · ca. " + display_decimal_(cost, cost >= 10.0f ? 0 : 1) + " kr";
   }
   give_state_lock_();
-  if (next.empty()) {
-    if (!today.empty())
-      today[0] = 'I';
-    return today;
-  }
-  return today.empty() ? next : next + " · " + today;
+  return today;
 }
 
 }  // namespace lune_touch_coordinator

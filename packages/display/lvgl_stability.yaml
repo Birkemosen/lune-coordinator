@@ -529,7 +529,7 @@ text_sensor:
                 set_label(id(page_home_house_target),
                           std::isfinite(house_sp) ? ("mål " + fmt_c(house_sp, false)) : "");
               }
-              // Nu: Odin's next heat, the price now in words, and today's heating (cost, kWh el, kWh heat).
+              // Next heating block with its kWh el; below it today's kWh el and what it costs.
               set_label(id(page_home_now_value), id(lune_touch_app).display_next_heat_text());
               set_label(id(page_home_now_cold), id(lune_touch_app).display_today_text());
 
