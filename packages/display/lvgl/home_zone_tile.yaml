@@ -138,9 +138,12 @@ button:
         clickable: false
   on_click:
     - lambda: |-
+        // A swipe that started on a tile flips the manifold page; it is not a tap.
+        if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE)
+          return;
         id(menu_open) = false;
         id(zone_detail_keypad_buffer) = "";
-        if (id(lune_touch_app).display_select_zone(id(lune_touch_app).display_overview_node(${node}), ${zone})) {
+        if (id(lune_touch_app).display_select_zone(id(lune_touch_app).display_page_row_node(${node}), ${zone})) {
           id(lune_touch_app).display_set_active_page(2);
           id(touch_display_refresh_token).update();
         }

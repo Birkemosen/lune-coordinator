@@ -154,9 +154,9 @@ obj:
     - button:
         id: page_home_fault_pill
         hidden: true
-        x: 620
+        x: 600
         y: 8
-        width: 280
+        width: 188
         height: 48
         bg_color: ${lds_danger_bg}
         bg_opa: COVER
@@ -169,7 +169,7 @@ obj:
               id: page_home_fault_text
               x: 16
               y: 8
-              width: 248
+              width: 156
               height: 32
               text: ""
               text_color: ${lds_danger}
@@ -181,6 +181,57 @@ obj:
               // TODO(trin2): åbn den fejlende zone direkte når API eksponerer den.
               id(problem_dismissed) = false;
               id(touch_display_refresh_token).update();
+    # Varmekilden og Odin: navn + prik (farve er aldrig eneste signal), før WiFi.
+    - label:
+        id: page_home_hs_src_label
+        x: 800
+        y: 22
+        width: 62
+        height: 20
+        text: "Asgard"
+        text_color: ${lds_muted}
+        text_font: lds_font_xs
+        text_align: RIGHT
+        long_mode: clip
+        bg_opa: 0%
+    - obj:
+        id: page_home_hs_asgard_dot
+        x: 868
+        y: 27
+        width: 10
+        height: 10
+        radius: 5
+        bg_color: ${lds_faint}
+        bg_opa: COVER
+        border_width: 0
+        pad_all: 0
+        scrollable: false
+        clickable: false
+    - label:
+        id: page_home_hs_odin_label
+        x: 890
+        y: 22
+        width: 44
+        height: 20
+        text: "Odin"
+        text_color: ${lds_muted}
+        text_font: lds_font_xs
+        text_align: RIGHT
+        long_mode: clip
+        bg_opa: 0%
+    - obj:
+        id: page_home_hs_odin_dot
+        x: 940
+        y: 27
+        width: 10
+        height: 10
+        radius: 5
+        bg_color: ${lds_faint}
+        bg_opa: COVER
+        border_width: 0
+        pad_all: 0
+        scrollable: false
+        clickable: false
     - !include
         file: chrome_wifi.yaml
         vars: {id: page_home_wifi, x: 972, y: 20}
