@@ -445,16 +445,17 @@ PY
 for required in \
   'id: display_awake' \
   'timeout: 60s' \
-  'lvgl.pause:' \
-  'condition: lvgl.is_paused' \
-  'lvgl.resume:' \
+  'lv_indev_enable(nullptr, false)' \
+  'lv_indev_enable(nullptr, true)' \
+  'kDarkRefreshMs' \
+  'lv_refr_now(nullptr)' \
+  'return !id(display_awake);' \
   'digital_write(2, want_on)' \
   'timeout: 120s' \
   'timeout: 300s' \
   'display_idle_timeout_ms() == 0' \
   'consume_display_wake_request()' \
-  'lv_disp_trig_activity(nullptr)' \
-  'return id(display_awake);'; do
+  'lv_disp_trig_activity(nullptr)'; do
   rg -F "$required" "$display" >/dev/null
 done
 rg -F 'display_idle_timeout_ms() const' "$coordinator" >/dev/null
@@ -463,6 +464,13 @@ rg -F 'consume_display_wake_request' "$coordinator" >/dev/null
 rg -F 'disp_idle' "$coordinator" >/dev/null
 rg -F 'invalid_display_idle_timeout' "$coordinator" >/dev/null
 rg -F 'on_release:' "$display" >/dev/null
+if rg -F 'lvgl.pause:' "$display" >/dev/null; then
+  echo 'FAIL the screen sleeps with the backlight off only; lvgl.pause/resume redraws the whole screen on wake' >&2
+  exit 1
+fi
+rgb_dir=$(dirname "$display")/../../components/rpi_dpi_rgb
+rg -F 'lune_patch_rgb_bounce_resync.py' "$rgb_dir/display.py" >/dev/null
+rg -F 'panel->bb_eof_count = 0;' "$rgb_dir/lune_patch_rgb_bounce_resync.py" >/dev/null
 rg -n 'on_idle:' "$display" >/dev/null
 idle_block=$(awk '/on_idle:/{flag=1} flag{print} /^  bottom_layer:/{exit}' "$display")
 if printf '%s' "$idle_block" | rg -F 'digital_write' >/dev/null; then

@@ -58,6 +58,29 @@ class RpiDpiRgb : public display::Display {
   display::DisplayType get_display_type() override { return display::DisplayType::DISPLAY_TYPE_COLOR; }
   void dump_config() override;
 
+  /// Bounce-buffer refill lag, measured in the RGB ISRs (diagnostics only).
+  /// Per frame: time from VSYNC to the refill that copies the frame's last 10 lines.
+  /// The DMA paces those refills, so the spread (max - min) is extra ISR latency plus
+  /// slower PSRAM copies. One refill has one bounce-buffer time (10 lines) of budget;
+  /// past that the panel shows the buffer's old lines (streaks from the left edge).
+  struct LagStats {
+    uint32_t frames{0};
+    uint32_t min_us{0};
+    uint32_t max_us{0};
+  };
+  /// Stats since the previous call, then reset. Called from the main loop.
+  LagStats take_lag_stats();
+  /// Time the RGB DMA has to refill one bounce buffer (10 lines), in us.
+  uint32_t bounce_budget_us() const;
+  /// Lowest per-frame lag seen since boot (the uncontended baseline), in us.
+  uint32_t lag_baseline_us() const { return this->lag_baseline_us_; }
+
+  // ISR side, public for the IRAM callbacks.
+  volatile uint32_t isr_vsync_cycles_{0};
+  volatile uint32_t isr_frames_{0};
+  volatile uint32_t isr_min_cycles_{UINT32_MAX};
+  volatile uint32_t isr_max_cycles_{0};
+
  protected:
   int get_width_internal() override { return this->width_; }
   int get_height_internal() override { return this->height_; }
@@ -86,6 +109,8 @@ class RpiDpiRgb : public display::Display {
   int16_t offset_y_{0};
 
   esp_lcd_panel_handle_t handle_{};
+  uint32_t lag_baseline_us_{UINT32_MAX};
+  uint32_t lag_log_ms_{0};
 };
 
 }  // namespace rpi_dpi_rgb

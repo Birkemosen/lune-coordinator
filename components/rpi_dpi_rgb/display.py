@@ -1,7 +1,9 @@
+from pathlib import Path
+
 from esphome import pins
 import esphome.codegen as cg
 from esphome.components import display
-from esphome.components.esp32 import VARIANT_ESP32S3, only_on_variant
+from esphome.components.esp32 import VARIANT_ESP32S3, add_extra_script, only_on_variant
 from esphome.components.mipi import (
     CONF_DE_PIN,
     CONF_HSYNC_BACK_PORCH,
@@ -122,6 +124,14 @@ CONFIG_SCHEMA = cv.All(
 
 
 async def to_code(config):
+    # ESP-IDF 5.5.5 never resyncs the bounce-buffer index under
+    # CONFIG_LCD_RGB_RESTART_IN_VSYNC, so one lost DMA EOF leaves static streaks along
+    # the left edge until reboot (espressif/esp-idf#19070). Backport the fix.
+    add_extra_script(
+        "pre",
+        "lune_patch_rgb_bounce_resync.py",
+        Path(__file__).parent / "lune_patch_rgb_bounce_resync.py",
+    )
     var = cg.new_Pvariable(config[CONF_ID])
     await display.register_display(var, config)
 
