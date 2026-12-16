@@ -130,16 +130,17 @@ touchscreen:
       mirror_x: false
       mirror_y: false
     update_interval: 20ms
-    # Resume on release so the wake tap is consumed while LVGL is paused and
-    # does not click a zone control. Routine coordinator updates never wake the
+    # Wake on release. While the screen is dark LVGL's touch input is disabled (see
+    # the 50 ms interval), so the wake tap never clicks a zone control; input comes
+    # back only after this release. Routine coordinator updates never wake the
     # panel; only touch and an explicit POST /display/wake request do.
     on_release:
       then:
         - if:
-            condition: lvgl.is_paused
+            condition:
+              lambda: 'return !id(display_awake);'
             then:
               - lambda: 'id(display_awake) = true;'
-              - lvgl.resume:
 
 
 # One token observes the complete display model. A changed token performs one
@@ -1319,6 +1320,9 @@ lvgl:
   color_depth: 16
   default_font: lds_font_sm
   style_definitions: !include lvgl/lune_theme_styles.yaml
+  # Sleep only clears display_awake; LVGL is never paused. The 50 ms interval
+  # switches the backlight off, disables touch input and slows LVGL's refresh.
+  # (lvgl.pause/resume made every wake redraw the whole screen, see the interval.)
   on_idle:
     - timeout: 60s
       then:
@@ -1339,7 +1343,6 @@ lvgl:
               lambda: 'return id(lune_touch_app).display_idle_timeout_ms() == 60000;'
             then:
               - lambda: 'id(display_awake) = false;'
-              - lvgl.pause:
     - timeout: 120s
       then:
         - if:
@@ -1347,7 +1350,6 @@ lvgl:
               lambda: 'return id(lune_touch_app).display_idle_timeout_ms() == 120000;'
             then:
               - lambda: 'id(display_awake) = false;'
-              - lvgl.pause:
     - timeout: 300s
       then:
         - if:
@@ -1355,7 +1357,6 @@ lvgl:
               lambda: 'return id(lune_touch_app).display_idle_timeout_ms() == 300000;'
             then:
               - lambda: 'id(display_awake) = false;'
-              - lvgl.pause:
   bottom_layer:
     bg_color: ${lds_bg}
     bg_opa: COVER
@@ -2048,10 +2049,48 @@ interval:
           }
           id(lune_touch_app).note_display_state(id(display_awake), id(lune_touch_lvgl).is_paused(),
                                                 lv_disp_get_inactive_time(nullptr));
+          // Dark mode. The screen sleeps by switching the backlight off only; LVGL keeps
+          // running, so the framebuffer stays current and a wake needs no redraw.
+          // (lvgl.pause/resume did: resume invalidates the whole screen, and that
+          // 1024x600 redraw into the PSRAM framebuffer starves the RGB bounce-buffer
+          // refill, the horizontal streaks seen on wake.) While dark:
+          // - LVGL's touch input is disabled, so the wake tap clicks nothing; it is
+          //   enabled again only after the touchscreen's on_release woke the screen.
+          // - LVGL refreshes every kDarkRefreshMs instead of every kLitRefreshMs
+          //   (ESPHome's default refr_timer_period_), so 5 s refresh passes coalesce
+          //   into fewer PSRAM redraws.
+          // On wake the normal rate comes back, and lv_refr_now() first draws what changed
+          // since the last dark refresh, before the light goes on below. That is usually a
+          // few labels (ms). It matters when more than LV_INV_BUF_SIZE (32) separate areas
+          // were invalidated: LVGL then marks the whole screen, and that redraw must not
+          // run lit (it would be the wake streaks again).
+          static constexpr uint32_t kDarkRefreshMs = 30000;
+          static constexpr uint32_t kLitRefreshMs = 16;
+          static bool lvgl_dark = false;
+          static uint32_t dark_since_ms = 0;
+          if (!id(display_awake) && !lvgl_dark) {
+            lvgl_dark = true;
+            dark_since_ms = millis();
+            lv_indev_enable(nullptr, false);
+            id(lune_touch_lvgl).set_refresh_interval(kDarkRefreshMs);
+            ESP_LOGI("lune_touch", "display sleep: backlight off, LVGL draws every %u s",
+                     (unsigned) (kDarkRefreshMs / 1000U));
+          } else if (id(display_awake) && lvgl_dark) {
+            lvgl_dark = false;
+            lv_indev_enable(nullptr, true);
+            id(lune_touch_lvgl).set_refresh_interval(kLitRefreshMs);
+            // Re-arms on_idle: taps on the dark screen never reached LVGL.
+            lv_disp_trig_activity(nullptr);
+            const uint32_t refr_start_ms = millis();
+            lv_refr_now(nullptr);
+            ESP_LOGI("lune_touch", "display wake after %u s dark: pending changes drawn in %u ms, backlight on",
+                     (unsigned) ((refr_start_ms - dark_since_ms) / 1000U),
+                     (unsigned) (millis() - refr_start_ms));
+          }
           // A CH422G write can fail on the shared I2C bus (the GT911 polls every 20 ms).
           // Remember the state only once the write went through, and assert it again
-          // every 30 s, so a lost "off" never leaves a paused (frozen) panel lit
-          // (2026-11-27: awake=false, paused=true, backlight still on).
+          // every 30 s, so a lost "off" never leaves a sleeping panel lit
+          // (2026-11-27: awake=false, backlight still on).
           static bool backlight_on = true;
           static uint32_t backlight_applied_ms = 0;
           const bool want_on = id(display_awake);
@@ -2062,11 +2101,3 @@ interval:
             return;
           backlight_on = want_on;
           backlight_applied_ms = millis();
-      - if:
-          condition: lvgl.is_paused
-          then:
-            - if:
-                condition:
-                  lambda: 'return id(display_awake);'
-                then:
-                  - lvgl.resume:

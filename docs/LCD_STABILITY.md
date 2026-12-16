@@ -19,6 +19,11 @@ fetches, and V6 polling have passed a soak test.
 - Frame buffer location: PSRAM
 - RGB bounce buffer: enabled, `LCD_HRES * 10`
 - RGB stream recovery: restart in VSYNC enabled
+- ESP-IDF 5.5.5 does not resync the bounce-buffer index on that restart, so one
+  lost DMA EOF left the picture shifted 10 lines with static streaks along the
+  left edge until reboot (espressif/esp-idf#19070). The `rpi_dpi_rgb` component
+  backports the upstream fix (7227d74bf7, 9cd6bb9f7b; in ESP-IDF v5.5.7) into the
+  framework at build time (`lune_patch_rgb_bounce_resync.py`).
 - External-memory cache during flash/NVS writes: XIP from PSRAM enabled
 - Active pixel clock: `30MHz`, matching the Waveshare 7B demo. The 7B porch
   totals are 1386 x 661, so refresh is `pclk / 916146`: 20 MHz is ~22 Hz and
@@ -53,6 +58,8 @@ The active Waveshare 7B hardware profile is documented in
 - Keep the ESP32-S3 data-cache line at 64 bytes with RGB bounce-buffer mode.
 - Keep compiler optimization on `PERF`; the refill ISR is deadline-sensitive.
 - Keep RGB restart in VSYNC enabled for recovery from transient DMA underruns.
+- Keep the bounce-buffer resync backport until the framework is ESP-IDF v5.5.7 or
+  later; the build log says `lune_patch_rgb_bounce_resync: …` either way.
 - Serve the versioned dashboard bundle from 1 KiB internal-RAM staging chunks
   and cache it in the browser. Do not stream a large PROGMEM range directly to
   a slow client.
@@ -66,6 +73,10 @@ The active Waveshare 7B hardware profile is documented in
 
 - Touch flicker or visible tearing usually means PSRAM/display traffic is too
   high or the flush-ready path changed.
+- Static horizontal streaks along the left edge that a redraw does not clear mean
+  the bounce-buffer index is out of step (see the resync backport above).
+  `rpi_dpi_rgb` logs the bounce refill lag every 10 s; `bounce refill late`
+  warnings show the ISR delays that can drop an EOF.
 - `wifi:malloc buffer fail` usually means internal SRAM pressure is too high.
 - TLS `ALLOC_FAIL` during forecast/WebSocket-style clients usually means mbedTLS
   was moved into internal memory.

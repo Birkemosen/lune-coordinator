@@ -3,9 +3,36 @@
 #include "rpi_dpi_rgb.h"
 #include "esphome/core/gpio.h"
 #include "esphome/core/log.h"
+#include "esp_attr.h"
+#include "esp_cpu.h"
+#include "sdkconfig.h"
 
 namespace esphome {
 namespace rpi_dpi_rgb {
+
+// Diagnostics: both run in the RGB panel ISR (CONFIG_LCD_RGB_ISR_IRAM_SAFE), so IRAM
+// only, no logging, no PSRAM access. Both ISRs run on the core that created the panel,
+// so the cycle counter is consistent between them.
+static bool IRAM_ATTR on_vsync_isr(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t *, void *ctx) {
+  auto *self = static_cast<RpiDpiRgb *>(ctx);
+  self->isr_vsync_cycles_ = esp_cpu_get_cycle_count();
+  return false;
+}
+
+static bool IRAM_ATTR on_frame_buf_complete_isr(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t *,
+                                                void *ctx) {
+  auto *self = static_cast<RpiDpiRgb *>(ctx);
+  const uint32_t vsync = self->isr_vsync_cycles_;
+  if (vsync == 0)
+    return false;
+  const uint32_t lag = esp_cpu_get_cycle_count() - vsync;
+  if (lag < self->isr_min_cycles_)
+    self->isr_min_cycles_ = lag;
+  if (lag > self->isr_max_cycles_)
+    self->isr_max_cycles_ = lag;
+  self->isr_frames_ = self->isr_frames_ + 1;
+  return false;
+}
 
 void RpiDpiRgb::setup() {
   this->reset_display_();
@@ -42,6 +69,12 @@ void RpiDpiRgb::setup() {
     return;
   }
   ESP_ERROR_CHECK(esp_lcd_panel_reset(this->handle_));
+  esp_lcd_rgb_panel_event_callbacks_t callbacks{};
+  callbacks.on_vsync = on_vsync_isr;
+  callbacks.on_frame_buf_complete = on_frame_buf_complete_isr;
+  err = esp_lcd_rgb_panel_register_event_callbacks(this->handle_, &callbacks, this);
+  if (err != ESP_OK)
+    ESP_LOGW(TAG, "bounce lag diagnostics off: %s", esp_err_to_name(err));
   ESP_ERROR_CHECK(esp_lcd_panel_init(this->handle_));
   if (this->enable_pin_ != nullptr) {
     ESP_LOGI(TAG, "7B panel power sequence: DISP/backlight high after RGB init");
@@ -50,6 +83,50 @@ void RpiDpiRgb::setup() {
 }
 
 void RpiDpiRgb::loop() {
+  // Bounce-buffer refill lag every 10 s: a warning when the worst refill of the window
+  // used more than half its budget beyond the baseline, otherwise debug.
+  const uint32_t now = millis();
+  if (now - this->lag_log_ms_ < 10000)
+    return;
+  this->lag_log_ms_ = now;
+  const LagStats stats = this->take_lag_stats();
+  if (stats.frames == 0)
+    return;
+  if (stats.min_us < this->lag_baseline_us_)
+    this->lag_baseline_us_ = stats.min_us;
+  const uint32_t excess = stats.max_us - this->lag_baseline_us_;
+  const uint32_t budget = this->bounce_budget_us();
+  if (excess * 2 >= budget) {
+    ESP_LOGW(TAG, "bounce refill late: worst +%u us over baseline %u us (budget %u us per refill), %u frames",
+             (unsigned) excess, (unsigned) this->lag_baseline_us_, (unsigned) budget, (unsigned) stats.frames);
+  } else {
+    ESP_LOGD(TAG, "bounce refill: worst +%u us over baseline %u us (budget %u us), %u frames", (unsigned) excess,
+             (unsigned) this->lag_baseline_us_, (unsigned) budget, (unsigned) stats.frames);
+  }
+}
+
+RpiDpiRgb::LagStats RpiDpiRgb::take_lag_stats() {
+  // The ISR can run between these reads; a sample lost or counted twice is fine for a
+  // 10 s diagnostics window.
+  const uint32_t mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+  LagStats stats;
+  stats.frames = this->isr_frames_;
+  if (stats.frames != 0) {
+    stats.min_us = this->isr_min_cycles_ / mhz;
+    stats.max_us = this->isr_max_cycles_ / mhz;
+  }
+  this->isr_frames_ = 0;
+  this->isr_min_cycles_ = UINT32_MAX;
+  this->isr_max_cycles_ = 0;
+  return stats;
+}
+
+uint32_t RpiDpiRgb::bounce_budget_us() const {
+  if (this->pclk_frequency_ == 0)
+    return 0;
+  const uint64_t line_clocks =
+      this->width_ + this->hsync_pulse_width_ + this->hsync_back_porch_ + this->hsync_front_porch_;
+  return static_cast<uint32_t>(line_clocks * 10U * 1000000ULL / this->pclk_frequency_);
 }
 
 void RpiDpiRgb::draw_pixels_at(int x_start, int y_start, int w, int h, const uint8_t *ptr, display::ColorOrder order,
