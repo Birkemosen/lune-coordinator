@@ -5,7 +5,22 @@
 #include "esphome/core/log.h"
 #include "esp_attr.h"
 #include "esp_cpu.h"
+#include "esp_idf_version.h"
 #include "sdkconfig.h"
+
+// ESP-IDF 5.5.0-5.5.6 lose the bounce-buffer index for good after one lost DMA EOF
+// (espressif/esp-idf#19070): static streaks along the left edge until reboot.
+// lune_patch_rgb_bounce_resync.py backports the fix and defines LUNE_RGB_BOUNCE_RESYNC.
+#if ESP_IDF_VERSION_MAJOR == 5 && ESP_IDF_VERSION_MINOR == 5 && ESP_IDF_VERSION_PATCH < 7
+#ifndef LUNE_RGB_BOUNCE_RESYNC
+#error "rpi_dpi_rgb: ESP-IDF RGB bounce-buffer resync backport missing (lune_patch_rgb_bounce_resync.py did not run)"
+#endif
+#define LUNE_RGB_BOUNCE_RESYNC_STATE "backported"
+#elif defined(LUNE_RGB_BOUNCE_RESYNC)
+#define LUNE_RGB_BOUNCE_RESYNC_STATE "in ESP-IDF"
+#else
+#define LUNE_RGB_BOUNCE_RESYNC_STATE "unknown for this ESP-IDF"
+#endif
 
 namespace esphome {
 namespace rpi_dpi_rgb {
@@ -76,6 +91,7 @@ void RpiDpiRgb::setup() {
   if (err != ESP_OK)
     ESP_LOGW(TAG, "bounce lag diagnostics off: %s", esp_err_to_name(err));
   ESP_ERROR_CHECK(esp_lcd_panel_init(this->handle_));
+  ESP_LOGI(TAG, "bounce-buffer resync: %s", LUNE_RGB_BOUNCE_RESYNC_STATE);
   if (this->enable_pin_ != nullptr) {
     ESP_LOGI(TAG, "7B panel power sequence: DISP/backlight high after RGB init");
     this->enable_pin_->digital_write(true);
@@ -206,8 +222,9 @@ void RpiDpiRgb::dump_config() {
   ESP_LOGCONFIG("", "RPI_DPI_RGB LCD");
   ESP_LOGCONFIG(TAG,
                 "  Height: %u\n"
-                "  Width: %u",
-                this->height_, this->width_);
+                "  Width: %u\n"
+                "  Bounce-buffer resync: %s (ESP-IDF %s)",
+                this->height_, this->width_, LUNE_RGB_BOUNCE_RESYNC_STATE, esp_get_idf_version());
   LOG_PIN("  DE Pin: ", this->de_pin_);
   LOG_PIN("  Enable Pin: ", this->enable_pin_);
   LOG_PIN("  Reset Pin: ", this->reset_pin_);
