@@ -753,10 +753,20 @@ static void test_group_ua_total_split() {
   expect(model.zone(0)->ua_repost && model.zone(1)->ua_repost, "group UA: both loops flagged for write-back");
   size_t zi[6];
   expect(model.take_ua_reposts(zi, 6) == 2 && model.take_ua_reposts(zi, 6) == 0, "group UA: write-back taken once");
+  // The user's formula (sum of the loops' learned UA / number of loops) is the group value in this
+  // case: (76.9 + 76.9) / 2 = 76.9, which is what the split leaves as the room's sum.
+  expect(std::fabs((76.9f + 76.9f) / 2.0f - room->ua_learned_w_per_k) < 0.2f,
+         "group UA: total case equals sum / N");
   // a later poll: V6 now holds the shares (38.45 each): nothing to repair
   model.apply_v6_physics_mirror(0, 3, 0x0C, 24.5f, floor, 23.7f, 38.45f, 38.45f, 0.9f, 20, 2, "", "", "g", nullptr);
   model.apply_v6_physics_mirror(0, 4, 0x0C, 24.5f, floor, 23.7f, 38.45f, 38.45f, 0.9f, 20, 2, "", "", "g", nullptr);
   expect(std::fabs(room->ua_learned_w_per_k - 76.9f) < 0.2f && !model.zone(0)->ua_repost, "group UA: shares left alone");
+  // Share case: every loop holds its share (Touch's own split, 22.5 + 22.5). The group is their SUM (45),
+  // not sum / N (22.5); nothing is repaired and nothing is written back.
+  model.apply_v6_physics_mirror(0, 3, 0x0C, 24.5f, floor, 23.7f, 22.5f, 22.5f, 0.9f, 20, 4, "", "", "g", nullptr);
+  model.apply_v6_physics_mirror(0, 4, 0x0C, 24.5f, floor, 23.7f, 22.5f, 22.5f, 0.9f, 20, 4, "", "", "g", nullptr);
+  expect(std::fabs(room->ua_learned_w_per_k - 45.0f) < 0.2f && !model.zone(0)->ua_repost && !model.zone(1)->ua_repost,
+         "group UA: shares are summed to the room, not divided");
   // unequal members (a real per-loop learning) are never touched
   model.apply_v6_physics_mirror(0, 3, 0x0C, 24.5f, floor, 23.7f, 60.0f, 60.0f, 0.9f, 20, 3, "", "", "g", nullptr);
   model.apply_v6_physics_mirror(0, 4, 0x0C, 24.5f, floor, 23.7f, 20.0f, 20.0f, 0.9f, 20, 3, "", "", "g", nullptr);
