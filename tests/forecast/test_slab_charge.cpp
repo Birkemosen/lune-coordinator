@@ -163,6 +163,127 @@ int main() {
     assert(!plan(nullptr, 24, 0, timber_room(), p).episode);
   }
 
+  // 22 Dec 2026: mild (7 C) with wind rising from 3 to 10 m/s in the evening, a wind-exposed
+  // room with a learned exposure. Its calm-hour loss is close to what the floor can deliver, so
+  // the walk-back used to run over the whole horizon: charge ~24 h ahead. No charge may start
+  // earlier than max_charge_h + floor response time (here 6 + 4 h), never a day ahead.
+  {
+    Hour h[48];
+    for (int i = 0; i < 48; i++) {
+      h[i] = Hour{};
+      h[i].temp_c = 7.0f;
+      h[i].wind_ms = i < 30 ? 3.0f : 10.0f;
+      h[i].wind_dir_deg = 270.0f;
+    }
+    Room r = timber_room();
+    r.exterior_walls = 8;
+    r.ua_w_per_k = 34.5f;
+    r.wind_exposure = 2.5f;
+    r.solar_gain = 0.0f;
+    r.floor_lag_h = 4.0f;
+    r.c_slab_kwh_per_k = 1.0f;  // a heavier slab: storing 1.5 K needs far more spare power than the calm hours give
+    Params q{};
+    const Decision d = plan(h, 48, 12, r, q);
+    assert(d.episode);
+    assert(d.charge_hours <= q.max_charge_h + 0.01f);
+    assert(d.start_in_h >= d.episode_in_h - static_cast<int>(q.max_charge_h) - 4 - 1);
+    assert(d.episode_in_h - d.start_in_h <= 11);
+    assert(d.onset_in_h >= 0 && d.onset_in_h <= d.episode_in_h);
+    assert(d.start_in_h <= d.onset_in_h);
+    // What the capped hours cannot store is not planned.
+    assert(d.store_c <= q.max_store_c + 0.001f);
+    Params wide = q;
+    wide.max_charge_h = 24.0f;  // the old behaviour: a far longer lead
+    const Decision old = plan(h, 48, 12, r, wide);
+    assert(old.charge_hours > d.charge_hours);
+    std::printf("mild: lead %d h (was %d h), store %.2f (was %.2f), insufficient %d\n",
+                d.episode_in_h - d.start_in_h, old.episode_in_h - old.start_in_h, d.store_c, old.store_c,
+                d.insufficient);
+  }
+
+  // The wind builds over 4 h (3 -> 10 m/s) before the shortfall: the floor must be warm when
+  // the climb starts, not when the loss has passed the capacity.
+  {
+    Hour h[48];
+    for (int i = 0; i < 48; i++) {
+      h[i] = Hour{};
+      h[i].temp_c = 7.0f;
+      h[i].wind_dir_deg = 270.0f;
+      h[i].wind_ms = i < 30 ? 3.0f : (i < 34 ? 3.0f + 2.0f * float(i - 29) : 10.0f);
+    }
+    Room r = timber_room();
+    r.exterior_walls = 8;
+    r.ua_w_per_k = 34.5f;
+    r.wind_exposure = 2.5f;
+    r.solar_gain = 0.0f;
+    r.floor_lag_h = 2.0f;
+    r.c_slab_kwh_per_k = 0.3f;
+    const Decision d = plan(h, 48, 12, r, Params{});
+    assert(d.episode && d.onset_in_h < d.episode_in_h);
+    assert(d.onset_in_h == 30 - 12 - 0 || d.onset_in_h == 29 - 12);  // the first rising hour
+    assert(d.start_in_h <= d.onset_in_h - 2);
+  }
+
+  // 23 Dec 2026: a room 1.3 K above its target (24.3 against 23.0) carries the heat it needs;
+  // the same room at its setpoint still gets the charge.
+  {
+    Hour h[48];
+    for (int i = 0; i < 48; i++) {
+      h[i] = Hour{};
+      h[i].temp_c = 7.0f;
+      h[i].wind_dir_deg = 270.0f;
+      h[i].wind_ms = i < 30 ? 3.0f : 10.0f;
+    }
+    Room r = timber_room();
+    r.exterior_walls = 8;
+    r.ua_w_per_k = 34.5f;
+    r.wind_exposure = 2.5f;
+    r.solar_gain = 0.0f;
+    r.setpoint_c = 23.0f;
+    r.c_slab_kwh_per_k = 1.0f;
+    Params q{};
+    r.temp_c = 23.0f;
+    const Decision at = plan(h, 48, 12, r, q);
+    assert(at.episode && at.deficit_kwh > 1.0f);
+    r.temp_c = 24.3f;  // 1.8 K above the band floor x 1 kWh/K
+    const Decision above = plan(h, 48, 12, r, q);
+    assert(above.deficit_kwh < at.deficit_kwh - 1.2f);
+    r.c_slab_kwh_per_k = 4.0f;  // buffer covers the whole deficit
+    assert(!plan(h, 48, 12, r, q).episode);
+  }
+
+  // 23 Dec 2026: wind 3 -> 10 m/s while the outdoor temperature rises 4 -> 8 C and the wind
+  // turns south -> west. hour_loss_w must follow each hour's own temperature, speed and direction:
+  // the warmer air takes part of the wind's extra loss back.
+  {
+    Params q{};
+    Room r{};
+    r.area_m2 = 20.0f;
+    r.setpoint_c = 23.0f;
+    r.ua_w_per_k = 30.0f;
+    r.exterior_walls = 4 | 8;  // S + W facade
+    r.solar_gain = 0.0f;
+    Hour now{}, peak{};
+    now.temp_c = 4.0f;  now.wind_ms = 3.0f;  now.wind_dir_deg = 180.0f;
+    peak.temp_c = 8.0f; peak.wind_ms = 10.0f; peak.wind_dir_deg = 270.0f;
+    const float exposures[3] = {1.0f, 2.0f, WIND_EXPOSURE_MAX};
+    for (float e : exposures) {
+      r.wind_exposure = e;
+      const float l0 = hour_loss_w(now, r, q), l1 = hour_loss_w(peak, r, q);
+      // by hand: UA dT (1 + 0.6 e v/10), alignment 1 on both hours (S wall, then W wall)
+      const float h0 = 30.0f * 19.0f * (1.0f + 0.6f * e * 0.3f);
+      const float h1 = 30.0f * 15.0f * (1.0f + 0.6f * e * 1.0f);
+      assert(std::fabs(l0 - h0) < 0.5f && std::fabs(l1 - h1) < 0.5f);
+      std::printf("wind 3->10, T 4->8, exposure %.2f: loss %.0f -> %.0f W (%+.0f %%)\n", e, l0, l1,
+                  100.0f * (l1 / l0 - 1.0f));
+    }
+    // the same wind with the temperature held at 4 C would be higher by dT: 19 vs 15 K
+    Hour cold = peak;
+    cold.temp_c = 4.0f;
+    r.wind_exposure = 1.0f;
+    assert(hour_loss_w(cold, r, q) > hour_loss_w(peak, r, q) * 1.2f);
+  }
+
   std::puts("slab_charge: all assertions passed");
   return 0;
 }
