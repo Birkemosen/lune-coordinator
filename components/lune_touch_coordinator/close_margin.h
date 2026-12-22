@@ -39,7 +39,10 @@ struct Result {
 
 /// One step with hysteresis: on when the coldest room is COLD_ON_K or more below its
 /// target, held while it is more than COLD_OFF_K below.
-inline Result step(bool active, const Room *rooms, size_t n) {
+///
+/// `preheat`: a room is being pre-heated (slab charge or weather preload). The heat then
+/// must go to that room, so the warm rooms close near their target as for a cold room.
+inline Result step(bool active, const Room *rooms, size_t n, bool preheat = false) {
   Result r;
   for (size_t i = 0; i < n; i++) {
     const Room &room = rooms[i];
@@ -51,9 +54,11 @@ inline Result step(bool active, const Room *rooms, size_t n) {
       r.deficit_k = d;
     }
   }
-  if (r.coldest < 0)
-    return r;  // nothing known: release
-  r.active = r.deficit_k >= COLD_ON_K || (active && r.deficit_k > COLD_OFF_K);
+  if (r.coldest < 0) {
+    r.active = preheat;  // nothing known: release, unless a room pre-heats
+    return r;
+  }
+  r.active = preheat || r.deficit_k >= COLD_ON_K || (active && r.deficit_k > COLD_OFF_K);
   return r;
 }
 

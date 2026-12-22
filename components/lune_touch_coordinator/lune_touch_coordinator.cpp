@@ -3844,7 +3844,8 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   int pre_peak_in_h = -1;
   int pre_start_in_h = -1;
   float pre_share = NAN;
-  float coldest = NAN, house_c = NAN, band_floor_c = NAN;
+  float coldest = NAN, house_c = NAN, band_floor_c = NAN, house_target_c = NAN;
+  int charge_rooms = 0, all_rooms = 0;
   // Warm-ups the user started (room sheet or HA): each room's deficit and floor lag.
   lune_touch_odin::Warmups warmups{};
   float warm_deficit[lune_touch_odin::WARMUP_N];
@@ -3898,6 +3899,7 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     coldest = coldest_deficit_c_;
     lagging_share = strategy.lagging_share;
     house_c = strategy.has_physical_temperature ? strategy.physical_temperature_c : NAN;
+    house_target_c = strategy.has_house_target ? strategy.house_target_c : NAN;
     // The band's floor this hour before any lift: Odin's schedule as Touch keeps it, else
     // the house target less the comfort band.
     if (odin_owner_.has_user || odin_owner_.sync.on) {
@@ -3955,31 +3957,49 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
       for (size_t j = 0; j < i && !seen; j++)
         seen = forecast_decisions_[j].charge_episode && forecast_decisions_[j].charge_end_in_h > 0 &&
                std::strcmp(forecast_decisions_[j].room_id, d.room_id) == 0;
-      if (!seen)
+      if (!seen) {
         energy += d.charge_deficit_kwh;
+        charge_rooms++;
+      }
       start = std::min<int>(start, d.charge_start_in_h);
       end = std::max<int>(end, d.charge_end_in_h);
       if (d.charge_episode_in_h >= 0)
         charge_need_in_h = charge_need_in_h < 0 ? d.charge_episode_in_h : std::min<int>(charge_need_in_h, d.charge_episode_in_h);
+    }
+    for (size_t i = 0; i < forecast_decision_count_; i++) {
+      bool seen = false;
+      for (size_t j = 0; j < i && !seen; j++)
+        seen = std::strcmp(forecast_decisions_[j].room_id, forecast_decisions_[i].room_id) == 0;
+      if (!seen)
+        all_rooms++;
     }
     // Weather preload: rooms V6 raises ahead of wind or cold (a charge covers its own room).
     weather_preload_(nullptr, &pre_peak_in_h, &pre_share, &pre_lift_c, &pre_start_in_h);
     give_state_lock_();
   }
   lune_touch_odin::Lift charge{};
-  if (end > 0)
+  // A slab charge is a few rooms' heat: it opens the band's top and moves its floor only by
+  // the rooms' share of the house (floor_share_for), never the whole band for one room, and
+  // it is not lifted while the house is already at or above its target (22 Dec 2026: one
+  // room's charge raised the whole band 0.6 K at 23.3 °C against a 22.5 target).
+  const bool house_above_target =
+      std::isfinite(house_c) && std::isfinite(house_target_c) && house_c >= house_target_c;
+  if (end > 0 && !house_above_target) {
     charge = lune_touch_odin::make_lift(now_hour, start, end,
                                         lune_touch_odin::lift_for_energy(energy, thermal_mass, params),
                                         params);
+    if (charge.active() && all_rooms > 0)
+      charge.floor_share = lune_touch_odin::floor_share_for(static_cast<float>(charge_rooms) /
+                                                            static_cast<float>(all_rooms));
+  }
   // A room that lags (held demand): shift the band from the next hour for the
   // room's floor lag + 2 h (odin_comfort.h lag_lift), so Odin has at least an hour
   // to plan heat that reaches the room. Re-evaluated every cycle.
   // One or two lagging rooms open only the band's top over a wider window, so Odin
   // chooses the hours (odin_comfort.h floor_share_for), unless the room is well behind
   // (ColdRoomCall: more than twice the comfort band behind), which moves the whole band
-  // by the full allowed lift from this hour, so Odin must heat; a slab charge moves it all.
-  const float floor_share =
-      (charge.active() || cold_call) ? 1.0f : lune_touch_odin::floor_share_for(lagging_share);
+  // by the full allowed lift from this hour, so Odin must heat; a slab charge moves its rooms' share.
+  const float floor_share = cold_call ? 1.0f : lune_touch_odin::floor_share_for(lagging_share);
   // A cold-room call lifts by what the house and the room need (cold_call_lift_c), from
   // this hour when the room is well behind (COLD_URGENT_BANDS), else from the cheapest
   // start within a few hours (cold_call_start_in_h).
@@ -7215,6 +7235,7 @@ void LuneTouchCoordinator::recompute_forecast_decisions_() {
       room_in.floor_lag_h = live->floor_lag_h;
       lune_touch_charge::Params cp{};
       cp.max_store_c = weather_max_boost_c_ > 0.0f ? weather_max_boost_c_ : 1.5f;
+      cp.comfort_band_c = COMFORT_BAND_C;
       const auto c = lune_touch_charge::plan(ch, hour_count, now_index, room_in, cp);
       out.charge_episode = c.episode;
       out.charge_now = c.charge_now;
@@ -18677,7 +18698,14 @@ void LuneTouchCoordinator::run_close_margin_(uint32_t now_ms) {
     n++;
   }
   const bool enabled = heat_source_.house_balance_enabled;
-  const auto r = cm::step(cm_active_, rooms, n);
+  // A room pre-heating (slab charge or weather preload, not a solar hold-off): the heat
+  // must go there, so the warm rooms close near their target as for a cold room.
+  bool preheat = false;
+  for (size_t i = 0; i < forecast_decision_count_ && !preheat; i++) {
+    const auto &d = forecast_decisions_[i];
+    preheat = d.charge_now || (d.active && !d.solar_holdoff && d.offset_c > 0.01f);
+  }
+  const auto r = cm::step(cm_active_, rooms, n, preheat);
   const bool was_active = cm_active_;
   cm_active_ = enabled && r.active;
   cm_coldest_zone_ = r.coldest >= 0 ? static_cast<int>(zone_of[r.coldest]) : -1;
@@ -18710,7 +18738,9 @@ void LuneTouchCoordinator::run_close_margin_(uint32_t now_ms) {
   give_state_lock_();
   if (active != was_active) {
     char msg[96];
-    if (active)
+    if (active && !(deficit > cm::COLD_OFF_K))
+      snprintf(msg, sizeof(msg), "close margin %.1f: a room is pre-heating", cm::TIGHT_MARGIN_C);
+    else if (active)
       snprintf(msg, sizeof(msg), "close margin %.1f: %s %.1f K below target", cm::TIGHT_MARGIN_C,
                room_name[0] != '\0' ? room_name : "a room", deficit);
     else
