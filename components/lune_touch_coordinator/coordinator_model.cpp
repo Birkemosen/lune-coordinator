@@ -801,7 +801,7 @@ bool HouseModel::apply_v6_physics_mirror(size_t node_index, size_t zone_index,
                                          float ua_confidence, uint16_t ua_observed_days,
                                          uint32_t v6_revision, const char *ble_mac,
                                          const char *sensor_id, const char *group_id,
-                                         bool *conflict_out) {
+                                         bool *conflict_out, uint8_t ua_scope) {
   if (conflict_out != nullptr)
     *conflict_out = false;
   for (size_t i = 0; i < zone_count_; i++) {
@@ -809,6 +809,7 @@ bool HouseModel::apply_v6_physics_mirror(size_t node_index, size_t zone_index,
         zones_[i].zone_index != zone_index)
       continue;
     ZoneBinding &z = zones_[i];
+    z.ua_scope = ua_scope;
     // Conflict: Touch pending local walls edit vs V6 change between polls.
     // When walls_from_v6 is already true and values diverge after a Touch edit
     // that hasn't been acknowledged, V6 wins.
@@ -874,53 +875,43 @@ bool HouseModel::apply_v6_physics_mirror(size_t node_index, size_t zone_index,
   return false;
 }
 
-bool HouseModel::repair_group_ua_(size_t primary_index) {
-  const uint8_t members = live_[primary_index].group_members_mask;
-  if (members == 0 || (members & (members - 1)) == 0)
-    return false;
-  size_t idx[6]{};
+size_t HouseModel::group_loops(size_t index, size_t out[6]) const {
+  if (index >= zone_count_)
+    return 0;
   size_t n = 0;
+  out[n++] = index;
+  const uint8_t members = live_[index].group_members_mask;
+  if (members == 0 || (members & (members - 1)) == 0)
+    return n;
   for (size_t zi = 0; zi < ZONES_PER_NODE && n < 6; zi++) {
     if (((members >> zi) & 1U) == 0)
       continue;
-    const size_t bi = find_binding_index_(zones_[primary_index].node_index, zi);
-    if (bi < zone_count_ && zones_[bi].enabled)
-      idx[n++] = bi;
-  }
-  if (n < 2)
-    return false;
-  const float first = zones_[idx[0]].ua_learned_w_per_k;
-  float prior_sum = 0.0f;
-  for (size_t k = 0; k < n; k++) {
-    const ZoneBinding &z = zones_[idx[k]];
-    if (!(z.ua_learned_w_per_k > 0.0f) || !(z.ua_prior_w_per_k > 0.0f) ||
-        std::fabs(z.ua_learned_w_per_k - first) > 0.01f * first)
-      return false;
-    prior_sum += z.ua_prior_w_per_k;
-  }
-  // Equal on every member and, as a sum, beyond what a room can learn against its priors.
-  if (!(first * static_cast<float>(n) > GROUP_UA_TOTAL_MAX_RATIO * prior_sum))
-    return false;
-  const float share = first / static_cast<float>(n);
-  for (size_t k = 0; k < n; k++) {
-    ZoneBinding &z = zones_[idx[k]];
-    z.ua_learned_w_per_k = share;
-    z.ua_effective_w_per_k = physics::ua_effective_w_per_k(z.ua_prior_w_per_k, share, z.ua_confidence,
-                                                           z.ua_observed_days);
-    z.ua_repost = true;
-  }
-  return true;
-}
-
-size_t HouseModel::take_ua_reposts(size_t *zone_indices, size_t capacity) {
-  size_t n = 0;
-  for (size_t i = 0; i < zone_count_ && n < capacity; i++) {
-    if (!zones_[i].ua_repost)
-      continue;
-    zones_[i].ua_repost = false;
-    zone_indices[n++] = i;
+    const size_t bi = find_binding_index_(zones_[index].node_index, zi);
+    if (bi < zone_count_ && bi != index && zones_[bi].enabled)
+      out[n++] = bi;
   }
   return n;
+}
+
+float HouseModel::own_group_ua_w_per_k(size_t index) const {
+  size_t loops[6];
+  const size_t n = group_loops(index, loops);
+  float sum = 0.0f;
+  for (size_t k = 0; k < n; k++)
+    sum += zones_[loops[k]].ua_own_w_per_k > 0.0f ? zones_[loops[k]].ua_own_w_per_k : 0.0f;
+  return sum;
+}
+
+bool HouseModel::zone_needs_group_ua_write(size_t index, float *total_w_per_k) const {
+  size_t loops[6];
+  if (group_loops(index, loops) < 2 || zones_[index].ua_scope == 2)
+    return false;
+  const float total = own_group_ua_w_per_k(index);
+  if (!(total > 0.0f))
+    return false;
+  if (total_w_per_k != nullptr)
+    *total_w_per_k = total;
+  return true;
 }
 
 bool HouseModel::refresh_room_physics_aggregates(const char *room_id) {
@@ -949,10 +940,6 @@ bool HouseModel::refresh_room_physics_aggregates(const char *room_id) {
     walls |= z.exterior_walls & 0x0F;
     if (z.v6_area_m2 > 0.0f)
       area += z.v6_area_m2;
-    ua_prior += z.ua_prior_w_per_k > 0.0f ? z.ua_prior_w_per_k : 0.0f;
-    ua_learned += z.ua_learned_w_per_k > 0.0f ? z.ua_learned_w_per_k : 0.0f;
-    ua_eff += z.ua_effective_w_per_k > 0.0f ? z.ua_effective_w_per_k
-                                            : (z.ua_prior_w_per_k > 0.0f ? z.ua_prior_w_per_k : 0.0f);
     if (z.floor.unset || !physics::floor_provisioned(z.floor.slab_type, z.floor.covering))
       floor_unset = true;
     if (z.physics_conflict)
@@ -963,7 +950,6 @@ bool HouseModel::refresh_room_physics_aggregates(const char *room_id) {
       continue;
     if (!same_text_(zones_[i].room_id, room_id))
       continue;
-    repair_group_ua_(i);
     const uint8_t members = live_[i].group_members_mask;
     if (members != 0 && (members & (members - 1)) != 0) {
       for (size_t zi = 0; zi < ZONES_PER_NODE; zi++) {
@@ -979,12 +965,32 @@ bool HouseModel::refresh_room_physics_aggregates(const char *room_id) {
     walls |= zones_[i].exterior_walls & 0x0F;
     if (zones_[i].v6_area_m2 > 0.0f)
       area += zones_[i].v6_area_m2;
-    ua_prior += zones_[i].ua_prior_w_per_k > 0.0f ? zones_[i].ua_prior_w_per_k : 0.0f;
-    ua_learned += zones_[i].ua_learned_w_per_k > 0.0f ? zones_[i].ua_learned_w_per_k : 0.0f;
-    ua_eff += zones_[i].ua_effective_w_per_k > 0.0f ? zones_[i].ua_effective_w_per_k
-                                                    : (zones_[i].ua_prior_w_per_k > 0.0f
-                                                           ? zones_[i].ua_prior_w_per_k
-                                                           : 0.0f);
+    // UA (docs/ua_scope_contract.md). One group is one UA, never a sum of member copies; a room
+    // of several groups (two manifolds) or loops sums them.
+    {
+      size_t loops[6];
+      const size_t gn = group_loops(i, loops);
+      float p = 0.0f, l = 0.0f, e = 0.0f;
+      for (size_t k = 0; k < gn; k++) {
+        const ZoneBinding &m = zones_[loops[k]];
+        p += m.ua_prior_w_per_k > 0.0f ? m.ua_prior_w_per_k : 0.0f;
+        l += m.ua_learned_w_per_k > 0.0f ? m.ua_learned_w_per_k : 0.0f;
+        e += m.ua_effective_w_per_k > 0.0f ? m.ua_effective_w_per_k
+                                           : (m.ua_prior_w_per_k > 0.0f ? m.ua_prior_w_per_k : 0.0f);
+      }
+      if (gn > 1 && zones_[i].ua_scope == 2) {
+        // V6 says every loop holds the group total: the primary's value is the group's.
+        l = zones_[i].ua_learned_w_per_k > 0.0f ? zones_[i].ua_learned_w_per_k : 0.0f;
+        e = l > 0.0f ? physics::ua_effective_w_per_k(p, l, zones_[i].ua_confidence, zones_[i].ua_observed_days) : p;
+      } else if (gn > 1 && zones_[i].ua_scope == 0) {
+        // V6 without ua_scope: its value for a group is ambiguous, use Touch's own.
+        l = own_group_ua_w_per_k(i);
+        e = l > 0.0f ? physics::ua_effective_w_per_k(p, l, zones_[i].ua_confidence, zones_[i].ua_observed_days) : p;
+      }
+      ua_prior += p;
+      ua_learned += l;
+      ua_eff += e;
+    }
     if (zones_[i].ua_confidence > conf)
       conf = zones_[i].ua_confidence;
     if (zones_[i].ua_observed_days > days)
@@ -1417,6 +1423,7 @@ size_t HouseModel::close_ua_day(UaDayResult *out, size_t capacity, bool learn) {
                               ? zones_[z].v6_area_m2 / room.total_area_m2
                               : 1.0f;
       zones_[z].ua_learned_w_per_k = blended * share;
+      zones_[z].ua_own_w_per_k = blended * share;
       zones_[z].ua_confidence = conf;
       zones_[z].ua_observed_days = days;
       const float loop_prior =

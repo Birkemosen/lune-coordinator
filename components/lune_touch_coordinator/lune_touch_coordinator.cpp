@@ -5426,7 +5426,14 @@ void LuneTouchCoordinator::queue_ua_learned_writes_(size_t room_index, float con
     return;
   for (size_t zi = 0; zi < model_.zone_count() && ua_write_count_ < ::lune_touch::MAX_HOUSE_ZONES; zi++) {
     const auto *z = model_.zone(zi);
-    if (z == nullptr || !model_.zone_in_room(zi, room->room_id) || !(z->ua_learned_w_per_k > 0.0f))
+    if (z == nullptr || !model_.zone_in_room(zi, room->room_id))
+      continue;
+    // A sync group's loops each get the GROUP total with scope "group"; a single loop its own
+    // value with scope "loop" (docs/ua_scope_contract.md).
+    size_t loops[6];
+    const bool group = model_.group_loops(zi, loops) > 1;
+    const float value = group ? model_.own_group_ua_w_per_k(zi) : z->ua_learned_w_per_k;
+    if (!(value > 0.0f))
       continue;
     const auto *node = model_.node(z->node_index);
     if (node == nullptr || std::strcmp(node->firmware, "mock") == 0 ||
@@ -5435,39 +5442,48 @@ void LuneTouchCoordinator::queue_ua_learned_writes_(size_t room_index, float con
     UaWrite &w = ua_writes_[ua_write_count_++];
     w.node = *node;
     w.zone_index = z->zone_index;
-    w.ua_w_per_k = z->ua_learned_w_per_k;
+    w.ua_w_per_k = value;
+    w.group = group;
     w.confidence = confidence;
     w.observed_days = observed_days;
     w.epoch_s = epoch_s;
   }
 }
 
-// A sync group whose loops each carried the room's total UA was split in the model
-// (coordinator_model.cpp repair_group_ua_); V6 keeps what Touch posts, so post the shares.
+// A group loop whose V6 does not hold the group total (no ua_scope, or "loop": old data) gets
+// Touch's own group total with scope "group" (docs/ua_scope_contract.md), at most every 30 min
+// per loop. V6 without the field keeps what it gets; Touch ignores its value for groups.
 void LuneTouchCoordinator::post_ua_repairs_() {
-  size_t zones[::lune_touch::MAX_HOUSE_ZONES];
-  size_t n = 0;
+  static constexpr uint32_t REPEAT_MS = 30UL * 60UL * 1000UL;
+  const uint32_t now = esphome::millis();
   if (!take_state_lock_(100))
     return;
-  n = model_.take_ua_reposts(zones, ::lune_touch::MAX_HOUSE_ZONES);
   const int64_t epoch = current_epoch_s_();
-  for (size_t k = 0; k < n && ua_write_count_ < ::lune_touch::MAX_HOUSE_ZONES; k++) {
-    const auto *z = model_.zone(zones[k]);
-    if (z == nullptr)
+  size_t queued = 0;
+  for (size_t zi = 0; zi < model_.zone_count() && zi < ::lune_touch::MAX_HOUSE_ZONES &&
+                      ua_write_count_ < ::lune_touch::MAX_HOUSE_ZONES; zi++) {
+    float total = 0.0f;
+    if (!model_.zone_needs_group_ua_write(zi, &total))
       continue;
-    const auto *node = model_.node(z->node_index);
+    if (ua_group_write_ms_[zi] != 0 && now - ua_group_write_ms_[zi] < REPEAT_MS)
+      continue;
+    const auto *z = model_.zone(zi);
+    const auto *node = z != nullptr ? model_.node(z->node_index) : nullptr;
     if (node == nullptr || std::strcmp(node->firmware, "mock") == 0 || !node_supports_physics_writes_(*node))
       continue;
+    ua_group_write_ms_[zi] = now == 0 ? 1 : now;
     UaWrite &w = ua_writes_[ua_write_count_++];
     w.node = *node;
     w.zone_index = z->zone_index;
-    w.ua_w_per_k = z->ua_learned_w_per_k;
+    w.ua_w_per_k = total;
+    w.group = true;
     w.confidence = z->ua_confidence;
     w.observed_days = z->ua_observed_days;
     w.epoch_s = epoch > 0 ? static_cast<uint32_t>(epoch) : 0;
+    queued++;
   }
   give_state_lock_();
-  if (n > 0)
+  if (queued > 0)
     flush_ua_learned_writes_();
 }
 
@@ -5479,8 +5495,8 @@ void LuneTouchCoordinator::flush_ua_learned_writes_() {
       continue;
     char payload[288];
     std::snprintf(payload, sizeof(payload),
-                  "{\"ua_w_per_k\":%.2f,\"confidence\":%.3f,\"observed_days\":%u,\"ts_epoch_s\":%lu}",
-                  w.ua_w_per_k, w.confidence, static_cast<unsigned>(w.observed_days),
+                  "{\"ua_w_per_k\":%.2f,\"scope\":\"%s\",\"confidence\":%.3f,\"observed_days\":%u,\"ts_epoch_s\":%lu}",
+                  w.ua_w_per_k, w.group ? "group" : "loop", w.confidence, static_cast<unsigned>(w.observed_days),
                   static_cast<unsigned long>(w.epoch_s));
     append_v6_auth_(payload, sizeof(payload));
     char url[192];
@@ -6706,6 +6722,11 @@ bool LuneTouchCoordinator::ingest_v6_zones_(size_t node_index, const char *body,
           zone["ua_learned_confidence"] | zone["ua_confidence"] | 0.0f;
       const uint16_t ua_days = static_cast<uint16_t>(
           zone["ua_learned_observed_days"] | zone["ua_observed_days"] | 0);
+      // ua_scope (docs/ua_scope_contract.md): what V6's learned UA for this loop means.
+      const char *scope_text = zone["ua_scope"].as<const char *>();
+      const uint8_t ua_scope = scope_text == nullptr ? 0
+                               : std::strcmp(scope_text, "group") == 0 ? 2
+                               : std::strcmp(scope_text, "loop") == 0 ? 1 : 0;
       const uint32_t v6_rev = zone["revision"] | zone["data_revision"] | 0U;
       const char *ble = zone["ble_mac"].as<const char *>();
       const char *sid = zone["sensor_id"].as<const char *>();
@@ -6717,7 +6738,7 @@ bool LuneTouchCoordinator::ingest_v6_zones_(size_t node_index, const char *body,
         model_.apply_v6_physics_mirror(node_index, zone_index, walls, area_m2, floor, ua_prior,
                                        ua_learned, ua_eff, ua_conf, ua_days, v6_rev,
                                        ble != nullptr ? ble : "", sid != nullptr ? sid : "",
-                                       gid != nullptr ? gid : "", &conflict);
+                                       gid != nullptr ? gid : "", &conflict, ua_scope);
         if (conflict)
           learning_dirty_ = true;  // force event emit path to notice
       }
@@ -10424,7 +10445,7 @@ bool LuneTouchCoordinator::poll_node_groups_(size_t node_index, const ::lune_tou
               z->node_index, z->zone_index, z->exterior_walls, z->v6_area_m2, z->floor,
               z->ua_prior_w_per_k, z->ua_learned_w_per_k, z->ua_effective_w_per_k,
               z->ua_confidence, z->ua_observed_days, z->v6_data_revision, mac,
-              z->sensor_id, z->group_id, nullptr);
+              z->sensor_id, z->group_id, nullptr, z->ua_scope);
         }
         const auto *room = model_.room_by_id(z->room_id);
         if (room != nullptr && !include) {

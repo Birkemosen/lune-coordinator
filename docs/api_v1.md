@@ -297,6 +297,8 @@ within ±1.0 °C and freezes on DHW, Legionella, defrost, Odin heat-off, degrade
 house quality, forecast offset on the critical zone, or unconfigured freeze inputs.
 Bias writes are lease-gated and reseed from Asgard read-back after lease recovery.
 
+UA scope: Touch writes a learned UA to V6 with `POST /api/v1/zones/{n}/ua-learned` and `"scope":"group"|"loop"`, and reads `ua_scope` on every zone of `GET /api/v1/zones`; a group's total is one value, never summed over its loops ([`ua_scope_contract.md`](ua_scope_contract.md)).
+
 `flush` is the loop flush (`POST /valve-curves/flush` with `node`, `zone`, `minutes` 5–30,
 default 15; `POST /valve-curves/flush/stop` ends it early): one loop fully open and every
 other loop on every V6 closed through V6's `/api/v1/valve-test`, renewed every minute:

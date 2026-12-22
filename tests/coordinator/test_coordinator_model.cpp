@@ -731,73 +731,115 @@ static void test_motor_fault_leaves_strategy() {
   expect(std::strcmp(st.coldest_room_id, "living") == 0, "motor fault: back after the reset");
 }
 
-static void test_group_ua_total_split() {
-  // 23 Dec 2026, Stue Repo (zones 4+5, group): V6 reports ua_learned/ua_effective 76.9 W/K on BOTH
-  // loops (prior 23.7 each, 24.5 m2 each). The room's UA is the sum of its loops' UA.
-  HouseModel model;
-  model.upsert_node("v6-a", "a.local", "", "lune-v6", "1.0", NodeTrust::TRUSTED);
-  model.bind_zone("repo", "Stue Repo", 0, 3);
-  model.bind_unassigned_group(0, 4, "Stue", ZoneNameSource::V6);
-  model.update_zone_group_membership(0, 3, 4, 0x18, true);
-  model.update_zone_group_membership(0, 4, 4, 0x18, false);
+static void test_group_ua_scope() {
+  // docs/ua_scope_contract.md. 23 Dec 2026: V6 held 76.9 W/K on both loops of one sync group (priors 23.7,
+  // 24.5 m2 each); summing the loops gave 153.8 W/K.
   FloorMirror floor{};
   floor.unset = false;
   std::strncpy(floor.slab_type, "cast_concrete", sizeof(floor.slab_type) - 1);
   std::strncpy(floor.covering, "tile_stone", sizeof(floor.covering) - 1);
-  model.apply_v6_physics_mirror(0, 3, 0x0C, 24.5f, floor, 23.7f, 76.9f, 76.9f, 0.9f, 20, 1, "", "", "g", nullptr);
-  model.apply_v6_physics_mirror(0, 4, 0x0C, 24.5f, floor, 23.7f, 76.9f, 76.9f, 0.9f, 20, 1, "", "", "g", nullptr);
-  const LogicalRoom *room = model.room_by_id("repo");
-  expect(std::fabs(room->ua_learned_w_per_k - 76.9f) < 0.2f && std::fabs(room->total_area_m2 - 49.0f) < 0.1f &&
-             std::fabs(room->ua_prior_w_per_k - 47.4f) < 0.1f,
-         "group UA: a group total copied onto both loops is split, room UA 76.9 not 153.8");
-  expect(model.zone(0)->ua_repost && model.zone(1)->ua_repost, "group UA: both loops flagged for write-back");
-  size_t zi[6];
-  expect(model.take_ua_reposts(zi, 6) == 2 && model.take_ua_reposts(zi, 6) == 0, "group UA: write-back taken once");
-  // The user's formula (sum of the loops' learned UA / number of loops) is the group value in this
-  // case: (76.9 + 76.9) / 2 = 76.9, which is what the split leaves as the room's sum.
-  expect(std::fabs((76.9f + 76.9f) / 2.0f - room->ua_learned_w_per_k) < 0.2f,
-         "group UA: total case equals sum / N");
-  // a later poll: V6 now holds the shares (38.45 each): nothing to repair
-  model.apply_v6_physics_mirror(0, 3, 0x0C, 24.5f, floor, 23.7f, 38.45f, 38.45f, 0.9f, 20, 2, "", "", "g", nullptr);
-  model.apply_v6_physics_mirror(0, 4, 0x0C, 24.5f, floor, 23.7f, 38.45f, 38.45f, 0.9f, 20, 2, "", "", "g", nullptr);
-  expect(std::fabs(room->ua_learned_w_per_k - 76.9f) < 0.2f && !model.zone(0)->ua_repost, "group UA: shares left alone");
-  // Share case: every loop holds its share (Touch's own split, 22.5 + 22.5). The group is their SUM (45),
-  // not sum / N (22.5); nothing is repaired and nothing is written back.
-  model.apply_v6_physics_mirror(0, 3, 0x0C, 24.5f, floor, 23.7f, 22.5f, 22.5f, 0.9f, 20, 4, "", "", "g", nullptr);
-  model.apply_v6_physics_mirror(0, 4, 0x0C, 24.5f, floor, 23.7f, 22.5f, 22.5f, 0.9f, 20, 4, "", "", "g", nullptr);
-  expect(std::fabs(room->ua_learned_w_per_k - 45.0f) < 0.2f && !model.zone(0)->ua_repost && !model.zone(1)->ua_repost,
-         "group UA: shares are summed to the room, not divided");
-  // unequal members (a real per-loop learning) are never touched
-  model.apply_v6_physics_mirror(0, 3, 0x0C, 24.5f, floor, 23.7f, 60.0f, 60.0f, 0.9f, 20, 3, "", "", "g", nullptr);
-  model.apply_v6_physics_mirror(0, 4, 0x0C, 24.5f, floor, 23.7f, 20.0f, 20.0f, 0.9f, 20, 3, "", "", "g", nullptr);
-  expect(std::fabs(room->ua_learned_w_per_k - 80.0f) < 0.2f && !model.zone(0)->ua_repost,
-         "group UA: unequal loops are left alone");
-  // Touch's own daily learning on the same group: what does each loop get?
-  HouseModel m2;
-  m2.set_internal_gains_w(0.0f);
-  m2.upsert_node("v6-a", "a.local", "", "lune-v6", "1.0", NodeTrust::TRUSTED);
-  m2.bind_zone("repo", "Stue Repo", 0, 3);
-  m2.bind_unassigned_group(0, 4, "Stue", ZoneNameSource::V6);
-  m2.update_zone_group_membership(0, 3, 4, 0x18, true);
-  m2.update_zone_group_membership(0, 4, 4, 0x18, false);
-  m2.apply_v6_physics_mirror(0, 3, 0x0C, 24.5f, floor, 23.7f, 0.0f, 23.7f, 0.0f, 0, 1, "", "", "g", nullptr);
-  m2.apply_v6_physics_mirror(0, 4, 0x0C, 24.5f, floor, 23.7f, 0.0f, 23.7f, 0.0f, 0, 1, "", "", "g", nullptr);
-  const float step_h = 5.0f / 60.0f;
-  uint32_t tt = 1000;
-  m2.accumulate_ua_day(3.0f, 1.0f);
-  for (float h = 0.0f; h < 24.0f; h += step_h) {
-    tt += 300000;
-    m2.update_zone_live_by_binding(0, 3, 21.0f, true, 21.0f, true, "heat", true, tt, 50.0f, true);
-    m2.update_zone_live_by_binding(0, 4, 21.0f, true, 21.0f, true, "heat", true, tt, 50.0f, true);
-    m2.allocate_delivered_kwh(22.5f * 40.0f / 1000.0f * step_h, tt);
-    m2.accumulate_ua_day(step_h, 1.0f);
+  auto group_model = [&](HouseModel &m) {
+    m.set_internal_gains_w(0.0f);
+    m.upsert_node("v6-a", "a.local", "", "lune-v6", "1.0", NodeTrust::TRUSTED);
+    m.bind_zone("repo", "Stue Repo", 0, 3);
+    m.bind_unassigned_group(0, 4, "Stue", ZoneNameSource::V6);
+    m.update_zone_group_membership(0, 3, 4, 0x18, true);
+    m.update_zone_group_membership(0, 4, 4, 0x18, false);
+  };
+  auto mirror = [&](HouseModel &m, size_t zone, float learned, uint8_t scope) {
+    m.apply_v6_physics_mirror(0, zone, 0x0C, 24.5f, floor, 23.7f, learned, learned, 0.9f, 20, 1, "", "", "g",
+                              nullptr, scope);
+  };
+
+  // Live case: both loops report 76.9 with scope "group": the group is 76.9, not 153.8.
+  {
+    HouseModel m;
+    group_model(m);
+    mirror(m, 3, 76.9f, 2);
+    mirror(m, 4, 76.9f, 2);
+    const LogicalRoom *room = m.room_by_id("repo");
+    expect(std::fabs(room->ua_learned_w_per_k - 76.9f) < 0.2f && std::fabs(room->ua_prior_w_per_k - 47.4f) < 0.1f &&
+               std::fabs(room->total_area_m2 - 49.0f) < 0.1f,
+           "ua scope: the live 76.9 / 76.9 with scope group is one group UA of 76.9");
+    expect(room->ua_effective_w_per_k > 47.0f && room->ua_effective_w_per_k < 77.0f,
+           "ua scope: effective UA is that of one group (between prior 47.4 and 76.9)");
+    float total = 0.0f;
+    expect(!m.zone_needs_group_ua_write(0, &total), "ua scope: nothing to write when V6 holds the group total");
   }
-  HouseModel::UaDayResult out[4];
-  const size_t n = m2.close_ua_day(out, 4);
-  const LogicalRoom *r2 = m2.room_by_id("repo");
-  expect(n == 1 && std::fabs(r2->ua_learned_w_per_k - 45.0f) < 0.5f &&
-             std::fabs(m2.zone(0)->ua_learned_w_per_k + m2.zone(1)->ua_learned_w_per_k - r2->ua_learned_w_per_k) < 0.5f,
-         "group UA: Touch's own learning splits a room's UA over its loops");
+  // V6 reports scope "loop" on a group (old data, unchanged contract): summed as before (22.5 + 22.5 = 45).
+  {
+    HouseModel m;
+    group_model(m);
+    mirror(m, 3, 22.5f, 1);
+    mirror(m, 4, 22.5f, 1);
+    expect(std::fabs(m.room_by_id("repo")->ua_learned_w_per_k - 45.0f) < 0.2f,
+           "ua scope: loop scope on a group is summed (shares 22.5 + 22.5 = 45)");
+  }
+  // V6 without the field: its value for a group is ignored; Touch's own learning is used.
+  {
+    HouseModel m;
+    group_model(m);
+    mirror(m, 3, 76.9f, 0);
+    mirror(m, 4, 76.9f, 0);
+    const LogicalRoom *room = m.room_by_id("repo");
+    expect(room->ua_learned_w_per_k == 0.0f && std::fabs(room->ua_effective_w_per_k - 47.4f) < 0.1f,
+           "ua scope: V6 without the field, no own learning -> priors (47.4), not 153.8");
+    float total = 0.0f;
+    expect(!m.zone_needs_group_ua_write(0, &total), "ua scope: nothing to write without a learned value of Touch's own");
+    // Touch's own daily learning on the group (true UA 40 W/K, 20 K)
+    const float step_h = 5.0f / 60.0f;
+    uint32_t tt = 1000;
+    m.accumulate_ua_day(3.0f, 1.0f);
+    for (float h = 0.0f; h < 24.0f; h += step_h) {
+      tt += 300000;
+      m.update_zone_live_by_binding(0, 3, 21.0f, true, 21.0f, true, "heat", true, tt, 50.0f, true);
+      m.update_zone_live_by_binding(0, 4, 21.0f, true, 21.0f, true, "heat", true, tt, 50.0f, true);
+      m.allocate_delivered_kwh(22.5f * 40.0f / 1000.0f * step_h, tt);
+      m.accumulate_ua_day(step_h, 1.0f);
+    }
+    HouseModel::UaDayResult out[4];
+    expect(m.close_ua_day(out, 4) == 1, "ua scope: Touch learns the group from a whole day");
+    mirror(m, 3, 76.9f, 0);  // the next V6 poll still shows the old value
+    mirror(m, 4, 76.9f, 0);
+    expect(std::fabs(room->ua_learned_w_per_k - 45.0f) < 0.5f,
+           "ua scope: V6 without the field, the group UA is Touch's own (45)");
+    expect(m.zone_needs_group_ua_write(0, &total) && std::fabs(total - 45.0f) < 0.5f &&
+               m.zone_needs_group_ua_write(1, &total),
+           "ua scope: Touch writes its group total to every loop (scope group)");
+    mirror(m, 3, 45.0f, 2);
+    mirror(m, 4, 45.0f, 2);
+    expect(!m.zone_needs_group_ua_write(0, &total) && std::fabs(room->ua_learned_w_per_k - 45.0f) < 0.5f,
+           "ua scope: once V6 echoes scope group there is nothing left to write");
+  }
+  // Two manifolds: one room of two groups, one per V6 node; sums the primaries, one per group.
+  {
+    HouseModel m;
+    m.upsert_node("v6-a", "a.local", "", "lune-v6", "1.0", NodeTrust::TRUSTED);
+    m.upsert_node("v6-b", "b.local", "", "lune-v6", "1.0", NodeTrust::TRUSTED);
+    m.bind_zone("room-a", "A", 0, 3);
+    m.bind_unassigned_group(0, 4, "A2", ZoneNameSource::V6);
+    m.bind_zone("room-b", "B", 1, 0);
+    m.bind_unassigned_group(1, 1, "B2", ZoneNameSource::V6);
+    m.update_zone_group_membership(0, 3, 4, 0x18, true);
+    m.update_zone_group_membership(0, 4, 4, 0x18, false);
+    m.update_zone_group_membership(1, 0, 1, 0x03, true);
+    m.update_zone_group_membership(1, 1, 1, 0x03, false);
+    const char *loop_b = m.zone(1)->loop_id;  // room-b's primary (zone order: a-primary, b-primary, ...)
+    (void)loop_b;
+    m.create_room("room-living", "Living");
+    m.move_group_to_room(m.zone(0)->loop_id, "room-living");
+    for (size_t i = 0; i < m.zone_count(); i++)
+      if (m.zone(i)->node_index == 1 && !m.zone(i)->is_group_secondary && !m.zone(i)->unassigned)
+        m.move_group_to_room(m.zone(i)->loop_id, "room-living");
+    for (uint8_t z = 3; z <= 4; z++)
+      m.apply_v6_physics_mirror(0, z, 0x0C, 20.0f, floor, 20.0f, 60.0f, 60.0f, 0.9f, 20, 1, "", "", "ga", nullptr, 2);
+    for (uint8_t z = 0; z <= 1; z++)
+      m.apply_v6_physics_mirror(1, z, 0x0C, 10.0f, floor, 10.0f, 30.0f, 30.0f, 0.9f, 20, 1, "", "", "gb", nullptr, 2);
+    const LogicalRoom *room = m.room_by_id("room-living");
+    expect(room != nullptr && std::fabs(room->ua_learned_w_per_k - 90.0f) < 0.3f &&
+               std::fabs(room->ua_prior_w_per_k - 60.0f) < 0.3f,
+           "ua scope: two manifolds sum one value per group (60 + 30 = 90), not per loop (180)");
+  }
 }
 
 static void test_driver_needs_saturated_loop() {
@@ -1816,7 +1858,7 @@ int main() {
   test_weather_seed_survives_v6_refresh();
   test_motor_fault_state();
   test_motor_fault_leaves_strategy();
-  test_group_ua_total_split();
+  test_group_ua_scope();
   test_same_node_merge_rejected();
   test_ua_physics_mirror_and_index_room();
   test_physics_conflict_clears_once_v6_wins();

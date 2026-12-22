@@ -1056,6 +1056,7 @@ class LuneTouchCoordinator : public esphome::Component {
   struct UaWrite {
     ::lune_touch::PairedNode node;
     uint8_t zone_index{0};
+    bool group{false};  // ua_w_per_k is the sync group's total (scope "group")
     float ua_w_per_k{0.0f};
     float confidence{0.0f};
     uint16_t observed_days{0};
@@ -1063,10 +1064,11 @@ class LuneTouchCoordinator : public esphome::Component {
   };
   UaWrite ua_writes_[::lune_touch::MAX_HOUSE_ZONES]{};
   size_t ua_write_count_{0};
+  uint32_t ua_group_write_ms_[::lune_touch::MAX_HOUSE_ZONES]{};
   void queue_ua_learned_writes_(size_t room_index, float confidence, uint16_t observed_days,
                                 uint32_t epoch_s);
   void flush_ua_learned_writes_();
-  /// Write a group's repaired UA shares back to V6 (CoordinatorModel::repair_group_ua_).
+  /// Write Touch's group UA total (scope "group") to group loops whose V6 does not hold it.
   void post_ua_repairs_();
   bool push_weighted_temperature_();
   bool sync_comfort_target_();
