@@ -2,6 +2,10 @@
 
 ## Unreleased (for v1.0.0)
 
+### Preload only above target when the floor must be ready; a V6 motor fault leaves the room out
+- A room more than its comfort band above its target is no longer preloaded when it would stay inside its band over the horizon without it (23 Dec 2026: Stue Repo at 24.3 °C against 23.0 got «+1.5 °C»). It is still preloaded above target when it would otherwise leave the band, so the floor is warm and ready before a quick load.
+- Touch reads each V6 loop's motor fault (`GET /api/v1/zones/{n}` → `motor.fault`, one loop per node every 30 s, forgotten after 15 min unread). A room with a faulted loop (or sync-group member) gets no preload, slab charge or Odin lift, does not count as the coldest or driving room, and does not trigger the close margin. `GET /forecast` → `decisions[].motor_fault`; the log says when a fault appears or is cleared.
+
 ### Slab charge no longer lifts the whole house a day ahead
 - One wind-exposed room could start a slab charge about 24 h ahead in mild weather (22 Dec 2026: 5–9 °C, wind from 3 to 9–10 m/s): the walk-back over spare floor power ran across the whole horizon when the room's calm-hour loss was close to the floor's capacity. The walk-back now covers at most 6 h (`max_charge_h`); with the floor response time (at most 5 h) a charge starts at most 11 h ahead, and what those hours cannot store is not planned (`insufficient`).
 - The floor must be warm when the wind starts to rise, not at its peak: the charge target is the onset of the climb before the shortfall (`onset_in_h`).

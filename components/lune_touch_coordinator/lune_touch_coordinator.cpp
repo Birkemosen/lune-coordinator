@@ -5520,6 +5520,8 @@ void LuneTouchCoordinator::poll_once_() {
     const bool zones_ok = poll_node_zones_(i, nodes[i], now);
     if (overview_ok && zones_ok)
       node_last_full_poll_ms_[i] = now;
+    if (overview_ok || zones_ok)
+      poll_node_motor_fault_(i, nodes[i], now);
     if (!overview_ok && !zones_ok) {
       poll_fail_count_++;
       snprintf(last_poll_error_, sizeof(last_poll_error_), "poll failed");
@@ -5543,6 +5545,70 @@ void LuneTouchCoordinator::poll_once_() {
     }
     learning_dirty_ = false;
     last_learning_save_ms_ = now;
+  }
+}
+
+// V6 keeps a loop's motor fault out of the zones list; only the zone's own route has it
+// (data.motor.fault, "NONE" when clear). A faulted valve (e.g. no end stop found) is held
+// closed until reset, so its room is left out of preload, slab charge, the Odin lift and the
+// close margin. One loop per call, every 30 s per node: a fault or its reset reaches Touch
+// within about three minutes.
+void LuneTouchCoordinator::poll_node_motor_fault_(size_t node_index, const ::lune_touch::PairedNode &node,
+                                                  uint32_t now_ms) {
+  static constexpr uint32_t PERIOD_MS = 30000UL;
+  if (node_index >= ::lune_touch::MAX_NODES || std::strcmp(node.firmware, "mock") == 0)
+    return;
+  if (node_fault_poll_ms_[node_index] != 0 && now_ms - node_fault_poll_ms_[node_index] < PERIOD_MS)
+    return;
+  const char *host = node.hostname[0] != '\0' ? node.hostname : node.fallback_ip;
+  if (host[0] == '\0')
+    return;
+  node_fault_poll_ms_[node_index] = now_ms == 0 ? 1 : now_ms;
+  // Next bound loop after the last one read.
+  uint8_t zone = node_fault_next_zone_[node_index] % 6;
+  bool found = false;
+  if (take_state_lock_(100)) {
+    for (uint8_t k = 0; k < 6 && !found; k++) {
+      const uint8_t z = static_cast<uint8_t>((zone + k) % 6);
+      if (model_.has_zone_binding(node_index, z)) {
+        zone = z;
+        found = true;
+      }
+    }
+    model_.expire_motor_faults(now_ms);
+    give_state_lock_();
+  }
+  if (!found)
+    return;
+  node_fault_next_zone_[node_index] = static_cast<uint8_t>((zone + 1) % 6);
+  char url[160];
+  std::snprintf(url, sizeof(url), "http://%s/api/v1/zones/%u", host, static_cast<unsigned>(zone + 1));
+  static char body[3072];  // one task polls; the zone's JSON is about 2 KB
+  int status = 0;
+  if (!fetch_json_(url, body, sizeof(body), &status, V6_HTTP_TIMEOUT_MS))
+    return;  // firmware without the route, or no answer: the last reading ages out
+  JsonDocument doc;
+  if (deserializeJson(doc, body))
+    return;
+  JsonVariantConst fault = doc["data"]["motor"]["fault"];
+  if (fault.isNull())
+    return;
+  const bool active = esphome::lune_touch_coordinator::v6_zones_parse::motor_fault_active(fault.as<const char *>());
+  bool changed = false;
+  if (take_state_lock_(100)) {
+    const size_t bi = model_.binding_index(node_index, zone);
+    changed = model_.zone_motor_fault_flag(bi) != active;
+    model_.update_zone_motor_fault(node_index, zone, active, now_ms);
+    give_state_lock_();
+  }
+  if (changed) {
+    char msg[96];
+    if (active)
+      std::snprintf(msg, sizeof(msg), "V6 zone %u motor fault %s: its room is left out of preheating",
+                    static_cast<unsigned>(zone + 1), fault.as<const char *>());
+    else
+      std::snprintf(msg, sizeof(msg), "V6 zone %u motor fault cleared", static_cast<unsigned>(zone + 1));
+    log_event_(active ? "warn" : "info", "v6", msg);
   }
 }
 
@@ -7144,6 +7210,10 @@ void LuneTouchCoordinator::recompute_forecast_decisions_() {
     out.active_thermal_lead_h = house_active_lead;
     out.floor_lag_h = live != nullptr ? live->floor_lag_h : 0.0f;
     if (live == nullptr || !live->fresh)
+      continue;
+    // A V6 motor fault (valve held closed until reset): no preload, charge or lift for the room.
+    out.motor_fault = model_.zone_motor_fault(i, esphome::millis());
+    if (out.motor_fault)
       continue;
 
     hv6fc::ZoneExposure exposure{};
@@ -15230,7 +15300,7 @@ void LuneTouchCoordinator::write_forecast_json(char *buffer, size_t capacity) co
              "\"odin_timing_bias\":%s,\"solar\":{\"holdoff\":%s,\"peak_wm2\":%.0f,\"peak_in_h\":%d},"
              "\"charge\":{\"episode\":%s,\"now\":%s,\"insufficient\":%s,\"store_c\":%.2f,"
              "\"deficit_kwh\":%.2f,\"floor_capacity_w\":%.0f,\"peak_loss_w\":%.0f,"
-             "\"start_in_h\":%d,\"episode_in_h\":%d,\"end_in_h\":%d}}",
+             "\"start_in_h\":%d,\"episode_in_h\":%d,\"end_in_h\":%d},\"motor_fault\":%s}",
              i ? "," : "", room_id, room_name, static_cast<unsigned>(d.node_index),
              static_cast<unsigned>(d.zone_index), d.comfort_setpoint_c,
              static_cast<unsigned>(d.priority), d.offset_c, d.peak_load,
@@ -15246,7 +15316,8 @@ void LuneTouchCoordinator::write_forecast_json(char *buffer, size_t capacity) co
              d.charge_episode ? "true" : "false", d.charge_now ? "true" : "false",
              d.charge_insufficient ? "true" : "false", d.charge_store_c, d.charge_deficit_kwh,
              d.floor_capacity_w, d.peak_loss_w, static_cast<int>(d.charge_start_in_h),
-             static_cast<int>(d.charge_episode_in_h), static_cast<int>(d.charge_end_in_h));
+             static_cast<int>(d.charge_episode_in_h), static_cast<int>(d.charge_end_in_h),
+             d.motor_fault ? "true" : "false");
   }
   // Cap plan-vs-reality to the last 12 history hours so the envelope stays under
   // the dashboard response budget (hours already dominate the payload).
@@ -18692,6 +18763,9 @@ void LuneTouchCoordinator::run_close_margin_(uint32_t now_ms) {
     if (room != nullptr && (!room->enabled || !room->include_in_house_temperature))
       continue;
     // A sync group is one unit: V6 controls it on the members' mean.
+    // A faulted valve cannot open for a cold room (nor close on a warm one): it does not count.
+    if (model_.zone_motor_fault(i, now_ms))
+      continue;
     const float temp = model_.group_mean_temperature_c(i);
     rooms[n] = cm::Room{live->fresh && live->has_setpoint && std::isfinite(temp), temp, live->setpoint_c};
     zone_of[n] = i;

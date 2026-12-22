@@ -57,6 +57,12 @@ can, while each Lune V6 keeps validating and clamping the resulting commands loc
 6. **Apply.** Touch sends each active offset through the V6 expiring `setpoint-command` path
    with the usual clamp, dedupe, and reachability gates.
 
+**Above target.** A room more than the comfort band above its target is preloaded only when its
+simulated temperature without a preload leaves the band within the horizon (`in_band_hold` when
+dropped). **Motor fault.** A room with a V6 motor fault (`motor.fault` on `GET /api/v1/zones/{n}`,
+anything but `NONE`) gets no preload, slab charge or Odin lift and does not count as the coldest or
+driving room; Touch reads one loop per node every 30 s and forgets a fault not re-read in 15 min.
+
 ## Comfort / preload chart
 
 Zone JSON includes a `comfort_chart` block (expected / scheduled / comfort min·max /

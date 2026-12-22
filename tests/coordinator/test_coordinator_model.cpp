@@ -101,6 +101,28 @@ static void test_node_unreachable_marks_zones_stale() {
          "node: unreachable marks bound zones stale");
 }
 
+static void test_motor_fault_state() {
+  HouseModel model;
+  model.upsert_node("v6-a", "a.local", "", "lune-v6", "1.0", NodeTrust::TRUSTED);
+  model.bind_zone("stue", "Stue", 0, 0);
+  model.bind_zone("repo", "Stue Repo", 0, 1);
+  model.bind_zone("sov", "Sove", 0, 2);
+  expect(!model.zone_motor_fault(0, 1000), "motor fault: none until read");
+  expect(!model.update_zone_motor_fault(0, 5, true, 1000), "motor fault: unbound zone refused");
+  expect(model.update_zone_motor_fault(0, 1, true, 1000), "motor fault: stored");
+  expect(model.zone_motor_fault(1, 2000) && !model.zone_motor_fault(2, 2000), "motor fault: only the faulted loop");
+  expect(!model.zone_motor_fault(0, 2000), "motor fault: another loop is not affected without a group");
+  // a V6 sync group (zones 1+2): a faulted member leaves the whole room out
+  model.update_zone_group_membership(0, 0, 1, 0x03, true);
+  model.update_zone_group_membership(0, 1, 1, 0x03, false);
+  expect(model.zone_motor_fault(0, 2000), "motor fault: a group member's fault covers the room");
+  expect(model.zone_motor_fault(1, 1000 + HouseModel::MOTOR_FAULT_FRESH_MS), "motor fault: held while read recently");
+  expect(!model.zone_motor_fault(1, 1001 + HouseModel::MOTOR_FAULT_FRESH_MS), "motor fault: forgotten when not re-read");
+  // reset on the V6: the next read clears it at once
+  model.update_zone_motor_fault(0, 1, false, 5000);
+  expect(!model.zone_motor_fault(1, 6000) && !model.zone_motor_fault(0, 6000), "motor fault: cleared by the next read");
+}
+
 static void test_node_trust_updates() {
   HouseModel model;
   model.upsert_node("v6-a", "a.local", "", "lune-v6", "1.0", NodeTrust::PAIRED);
@@ -684,6 +706,29 @@ static void test_room_spread_is_not_a_fault() {
   expect(st.implausible_rooms == 1 && std::strcmp(st.implausible_room_name, "Stue Repo") == 0 &&
              st.physical_temperature_c < 24.0f,
          "spread: implausible reading excluded from the house average");
+}
+
+static void test_motor_fault_leaves_strategy() {
+  // A room whose valve motor is faulted cannot take heat: not the coldest room, not the driver.
+  HouseModel model;
+  model.upsert_node("v6-a", "a.local", "", "lune-v6", "1.0", NodeTrust::TRUSTED);
+  model.bind_zone("living", "Living", 0, 0);
+  model.bind_zone("bath", "Bath", 0, 1);
+  model.set_room_geometry("living", 20.0f, 0.0f, true);
+  model.set_room_geometry("bath", 20.0f, 0.0f, true);
+  model.update_zone_live("living", 20.0f, true, 21.0f, true, "heat", true, 1000);
+  model.update_zone_live("bath", 20.5f, true, 21.0f, true, "heat", true, 1000);
+  StrategySnapshot st = model.strategy_snapshot();
+  expect(std::strcmp(st.coldest_room_id, "living") == 0 && std::strcmp(st.driver_room_id, "living") == 0,
+         "motor fault: the coldest room drives before the fault");
+  model.update_zone_motor_fault(0, 0, true, 1000);
+  st = model.strategy_snapshot();
+  expect(std::strcmp(st.coldest_room_id, "bath") == 0 && std::strcmp(st.driver_room_id, "bath") == 0,
+         "motor fault: the faulted room is neither coldest nor driver");
+  expect(st.physical_temperature_c < 20.4f, "motor fault: its temperature still counts in the house");
+  model.update_zone_motor_fault(0, 0, false, 2000);
+  st = model.strategy_snapshot();
+  expect(std::strcmp(st.coldest_room_id, "living") == 0, "motor fault: back after the reset");
 }
 
 static void test_driver_needs_saturated_loop() {
@@ -1700,6 +1745,8 @@ int main() {
   test_group_secondary_excluded();
   test_persisted_state_v13_migration();
   test_weather_seed_survives_v6_refresh();
+  test_motor_fault_state();
+  test_motor_fault_leaves_strategy();
   test_same_node_merge_rejected();
   test_ua_physics_mirror_and_index_room();
   test_physics_conflict_clears_once_v6_wins();

@@ -240,6 +240,9 @@ struct ZoneLiveState {
   bool heat_demand_fresh{false};
   // Runtime-only floor response time from V6 (learned, else its build prior); 0 = unknown.
   float floor_lag_h{0.0f};
+  // Runtime-only V6 motor fault (GET /api/v1/zones/{n} → motor.fault, anything but NONE).
+  bool motor_fault{false};
+  uint32_t motor_fault_ms{0};  // when it was last read (0 = never)
   // Runtime-only V6 temperature source: 'B' BLE, 'E' external (Wi-Fi), 'L' local probe, 0 = unknown.
   char temp_source{0};
 };
@@ -722,6 +725,19 @@ class HouseModel {
   static constexpr uint32_t SETPOINT_ECHO_MS = 90000;
   // Apply V6 group membership for a zone binding. Secondary members are detached from rooms.
   bool update_zone_floor_lag(size_t node_index, size_t zone_index, float floor_lag_h);
+  /// Record V6's motor fault state for a loop. False when the loop is not bound.
+  bool update_zone_motor_fault(size_t node_index, size_t zone_index, bool fault, uint32_t now_ms);
+  bool has_zone_binding(size_t node_index, size_t zone_index) const;
+  /// Index of the loop's binding (zone_count() when unbound) and its own fault flag, ignoring age.
+  size_t binding_index(size_t node_index, size_t zone_index) const { return find_binding_index_(node_index, zone_index); }
+  bool zone_motor_fault_flag(size_t index) const { return index < zone_count_ && live_[index].motor_fault; }
+  /// The loop, or any member of its V6 sync group, has a motor fault read within MOTOR_FAULT_FRESH_MS.
+  /// A faulted valve cannot deliver heat or close, so the room is left out of preload, slab charge,
+  /// the Odin lift and the close margin.
+  bool zone_motor_fault(size_t index, uint32_t now_ms) const;
+  /// Forget faults not re-read within MOTOR_FAULT_FRESH_MS (zone_motor_fault(i, 0) ignores age).
+  void expire_motor_faults(uint32_t now_ms);
+  static constexpr uint32_t MOTOR_FAULT_FRESH_MS = 15UL * 60UL * 1000UL;
   bool update_zone_temp_source(size_t node_index, size_t zone_index, const char *temp_source);
   bool update_zone_group_membership(size_t node_index, size_t zone_index,
                                     uint8_t group_primary_zone_1based, uint8_t members_mask,

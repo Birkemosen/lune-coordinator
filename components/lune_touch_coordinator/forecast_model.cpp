@@ -264,6 +264,22 @@ PreloadDecision compute_zone_preload(const ForecastHour *hours, size_t count, si
 
   const size_t last = onset != count ? min_size_(horizon_last, ep_end) : min_size_(horizon_last, now_index + lead);
   decision.used_horizon = true;
+  // A room more than its comfort band above its target is preloaded only when it would otherwise fall out of its band
+  // within the horizon, so the floor is warm and ready before a quick load (user rule
+  // 2026-12-23). Heat it already carries that keeps it in the band needs no preload.
+  if (onset != count && params.has_current_temp && finite_(params.current_temp_c) &&
+      params.current_temp_c > params.scheduled_setpoint_c + fmaxf_(0.1f, params.comfort_band_c) + 0.05f) {
+    const PreloadDecision none{};
+    const float without = simulate_min_temp_(hours, now_index, last, exposure, params, none, nullptr, 0, nullptr);
+    if (without >= params.scheduled_setpoint_c - fmaxf_(0.1f, params.comfort_band_c) - 0.05f) {
+      decision.offset_c = 0.0f;
+      decision.planned_offset_c = 0.0f;
+      decision.heuristic_offset_c = 0.0f;
+      decision.preload_start_h = 0;
+      decision.preload_end_h = 0;
+      decision.in_band_hold = true;
+    }
+  }
   decision.min_temp_c = simulate_min_temp_(hours, now_index, last, exposure, params, decision, nullptr, 0, nullptr);
   decision.horizon_ok = decision.min_temp_c >= params.scheduled_setpoint_c - fmaxf_(0.1f, params.comfort_band_c) - 0.05f;
   return decision;

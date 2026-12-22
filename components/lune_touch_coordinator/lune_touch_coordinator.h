@@ -50,6 +50,8 @@ struct ForecastHourState {
 struct ForecastDecisionState {
   // Solar hold-off (solar_holdoff.h): a negative offset ahead of forecast sun.
   bool solar_holdoff{false};
+  // V6 motor fault on this room's loop (or a group member): left out of preload, charge and lift.
+  bool motor_fault{false};
   float solar_peak_wm2{0.0f};
   int8_t solar_peak_in_h{-1};
   char room_id[32]{};
@@ -1196,6 +1198,10 @@ class LuneTouchCoordinator : public esphome::Component {
   uint32_t node_summary_skips_[::lune_touch::MAX_NODES]{};
   /// 1 = unchanged, 0 = changed, -1 = failed / unsupported.
   int poll_node_summary_(size_t node_index, const ::lune_touch::PairedNode &node);
+  /// One loop's motor fault per call (GET /api/v1/zones/{n}), round-robin, every 30 s per node.
+  void poll_node_motor_fault_(size_t node_index, const ::lune_touch::PairedNode &node, uint32_t now_ms);
+  uint8_t node_fault_next_zone_[::lune_touch::MAX_NODES]{};
+  uint32_t node_fault_poll_ms_[::lune_touch::MAX_NODES]{};
   /// Sends the leader's lease payload to every other trusted node.
   void fan_out_lease_(const char *leader_id, const char *payload, const char *shared_key);
   /// Per-zone absorb arm/disarm for slab charge windows (re-arms every 30 min).

@@ -78,6 +78,9 @@ struct PreloadDecision {
   /// Full offset the coming episode asks for, before the ramp: set from a lead before it
   /// (preload_start_h > 0 while offset_c is still 0), so the heat source can plan for it.
   float planned_offset_c = 0.0f;
+  /// The room is above its target and, without a preload, stays inside its comfort band over
+  /// the horizon: a preload was asked for and dropped (23 Dec 2026: 24.3 °C against 23.0).
+  bool in_band_hold = false;
 };
 
 /// Optional chart series filled by fill_preload_series (not stored on ESP decisions).

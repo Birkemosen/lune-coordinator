@@ -1647,6 +1647,45 @@ bool HouseModel::update_zone_floor_lag(size_t node_index, size_t zone_index, flo
   return true;
 }
 
+bool HouseModel::update_zone_motor_fault(size_t node_index, size_t zone_index, bool fault, uint32_t now_ms) {
+  const size_t i = find_binding_index_(node_index, zone_index);
+  if (i >= zone_count_)
+    return false;
+  live_[i].motor_fault = fault;
+  live_[i].motor_fault_ms = now_ms == 0 ? 1 : now_ms;
+  return true;
+}
+
+bool HouseModel::has_zone_binding(size_t node_index, size_t zone_index) const {
+  return find_binding_index_(node_index, zone_index) < zone_count_;
+}
+
+bool HouseModel::zone_motor_fault(size_t index, uint32_t now_ms) const {
+  if (index >= zone_count_)
+    return false;
+  const auto faulted = [&](size_t k) {
+    return live_[k].motor_fault && live_[k].motor_fault_ms != 0 &&
+           (now_ms == 0 || static_cast<uint32_t>(now_ms - live_[k].motor_fault_ms) <= MOTOR_FAULT_FRESH_MS);
+  };
+  if (faulted(index))
+    return true;
+  const uint8_t mask = live_[index].group_members_mask;
+  for (uint8_t z = 0; z < 6 && mask != 0; z++) {
+    if ((mask & (1u << z)) == 0)
+      continue;
+    const size_t k = find_binding_index_(zones_[index].node_index, z);
+    if (k < zone_count_ && faulted(k))
+      return true;
+  }
+  return false;
+}
+
+void HouseModel::expire_motor_faults(uint32_t now_ms) {
+  for (size_t i = 0; i < zone_count_; i++)
+    if (live_[i].motor_fault && static_cast<uint32_t>(now_ms - live_[i].motor_fault_ms) > MOTOR_FAULT_FRESH_MS)
+      live_[i].motor_fault = false;
+}
+
 bool HouseModel::update_zone_temp_source(size_t node_index, size_t zone_index, const char *temp_source) {
   const size_t i = find_binding_index_(node_index, zone_index);
   if (i >= zone_count_ || !zones_[i].enabled)
@@ -2348,6 +2387,11 @@ StrategySnapshot HouseModel::strategy_snapshot(bool time_valid, uint8_t day_inde
     }
 
     const float deficit = target_c - use_temp_c;
+    // A room whose valve motor is faulted cannot take heat: it is not the coldest room, not a
+    // driver and not lagging (its temperature still counts in the house).
+    const bool motor_faulted = live != nullptr && zone_motor_fault(static_cast<size_t>(live - live_), 0);
+    if (motor_faulted)
+      continue;
     if (std::isfinite(deficit) && deficit > snapshot.coldest_deficit_c) {
       snapshot.coldest_deficit_c = deficit;
       copy_text_(snapshot.coldest_room_id, sizeof(snapshot.coldest_room_id), room.room_id);
