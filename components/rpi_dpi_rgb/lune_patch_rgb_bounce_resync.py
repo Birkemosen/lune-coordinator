@@ -19,7 +19,8 @@ Both are in ESP-IDF v5.5.7. This script is a no-op once the framework has them.
 
 The script edits the framework package in PLATFORMIO_CORE_DIR in place (the
 build compiles ESP-IDF from there). It is idempotent and stops the build if the
-source does not look like either the 5.5.5 or the fixed version.
+source does not look like either the 5.5.5 or the fixed version. It then defines
+LUNE_RGB_BOUNCE_RESYNC for the firmware sources.
 """
 
 from pathlib import Path
@@ -79,3 +80,7 @@ else:
     raise RuntimeError(
         f"lune_patch_rgb_bounce_resync: unexpected ESP-IDF RGB LCD source, cannot patch {source}"
     )
+
+# rpi_dpi_rgb.cpp refuses to compile on ESP-IDF 5.5.0-5.5.6 without this define and
+# logs it at boot, so a firmware without the resync can neither be built nor go unnoticed.
+env.Append(CPPDEFINES=[("LUNE_RGB_BOUNCE_RESYNC", 1)])  # noqa: F821

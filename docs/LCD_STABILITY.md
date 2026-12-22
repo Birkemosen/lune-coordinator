@@ -59,7 +59,10 @@ The active Waveshare 7B hardware profile is documented in
 - Keep compiler optimization on `PERF`; the refill ISR is deadline-sensitive.
 - Keep RGB restart in VSYNC enabled for recovery from transient DMA underruns.
 - Keep the bounce-buffer resync backport until the framework is ESP-IDF v5.5.7 or
-  later; the build log says `lune_patch_rgb_bounce_resync: …` either way.
+  later; the build log says `lune_patch_rgb_bounce_resync: …` either way. On
+  ESP-IDF 5.5.0-5.5.6 `rpi_dpi_rgb.cpp` does not compile without it, and the
+  device logs `bounce-buffer resync: backported` at boot (also in the
+  `RPI_DPI_RGB LCD` config dump), so a firmware without it cannot go unnoticed.
 - Serve the versioned dashboard bundle from 1 KiB internal-RAM staging chunks
   and cache it in the browser. Do not stream a large PROGMEM range directly to
   a slow client.

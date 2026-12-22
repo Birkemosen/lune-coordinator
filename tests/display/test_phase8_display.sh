@@ -471,6 +471,8 @@ fi
 rgb_dir=$(dirname "$display")/../../components/rpi_dpi_rgb
 rg -F 'lune_patch_rgb_bounce_resync.py' "$rgb_dir/display.py" >/dev/null
 rg -F 'panel->bb_eof_count = 0;' "$rgb_dir/lune_patch_rgb_bounce_resync.py" >/dev/null
+rg -F 'LUNE_RGB_BOUNCE_RESYNC' "$rgb_dir/lune_patch_rgb_bounce_resync.py" >/dev/null
+rg -F '#error "rpi_dpi_rgb: ESP-IDF RGB bounce-buffer resync backport missing' "$rgb_dir/rpi_dpi_rgb.cpp" >/dev/null
 rg -n 'on_idle:' "$display" >/dev/null
 idle_block=$(awk '/on_idle:/{flag=1} flag{print} /^  bottom_layer:/{exit}' "$display")
 if printf '%s' "$idle_block" | rg -F 'digital_write' >/dev/null; then
