@@ -6,6 +6,9 @@
 - A room more than its comfort band above its target is no longer preloaded when it would stay inside its band over the horizon without it (23 Dec 2026: Stue Repo at 24.3 °C against 23.0 got «+1.5 °C»). It is still preloaded above target when it would otherwise leave the band, so the floor is warm and ready before a quick load.
 - Touch reads each V6 loop's motor fault (`GET /api/v1/zones/{n}` → `motor.fault`, one loop per node every 30 s, forgotten after 15 min unread). A room with a faulted loop (or sync-group member) gets no preload, slab charge or Odin lift, does not count as the coldest or driving room, and does not trigger the close margin. `GET /forecast` → `decisions[].motor_fault`; the log says when a fault appears or is cleared.
 
+### A sync group's UA is no longer counted twice
+- Stue Repo (two loops) had the room's total learned UA, 76.9 W/K, stored on each loop in V6; Touch sums the loops, so slab charge saw 153.8 W/K, a permanent deficit even in calm 5 °C air. When every loop of a group holds the same learned UA and their sum is more than 2.5 × the loops' priors, Touch now splits it between the loops and writes the shares back to V6 (`POST /zones/{n}/ua-learned`). Unequal loops, and Touch's own daily learning, are untouched.
+
 ### Slab charge no longer lifts the whole house a day ahead
 - One wind-exposed room could start a slab charge about 24 h ahead in mild weather (22 Dec 2026: 5–9 °C, wind from 3 to 9–10 m/s): the walk-back over spare floor power ran across the whole horizon when the room's calm-hour loss was close to the floor's capacity. The walk-back now covers at most 6 h (`max_charge_h`); with the floor response time (at most 5 h) a charge starts at most 11 h ahead, and what those hours cannot store is not planned (`insufficient`).
 - The floor must be warm when the wind starts to rise, not at its peak: the charge target is the onset of the climb before the shortfall (`onset_in_h`).

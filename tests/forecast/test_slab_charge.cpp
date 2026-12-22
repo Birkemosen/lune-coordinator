@@ -284,6 +284,29 @@ int main() {
     assert(hour_loss_w(cold, r, q) > hour_loss_w(peak, r, q) * 1.2f);
   }
 
+  // 23 Dec 2026, Stue Repo (group of 2 loops, 49 m2, floor R 0.08): with the group's UA counted twice
+  // (153.8 W/K) calm 5 C air is a permanent deficit; with the room's 76.9 W/K there is none.
+  {
+    Hour h[48];
+    for (int i = 0; i < 48; i++) {
+      h[i] = Hour{};
+      h[i].temp_c = 5.0f;
+      h[i].wind_ms = 3.0f;
+      h[i].wind_dir_deg = 270.0f;
+    }
+    Room r{};
+    r.area_m2 = 49.0f;
+    r.setpoint_c = 23.0f;
+    r.floor_r_m2k_per_w = 0.08f;
+    r.exterior_walls = 8;
+    r.wind_exposure = 0.12f;
+    r.solar_gain = 0.0f;
+    r.ua_w_per_k = 153.8f;
+    assert(plan(h, 48, 0, r, Params{}).episode);
+    r.ua_w_per_k = 76.9f;
+    assert(!plan(h, 48, 0, r, Params{}).episode);
+  }
+
   std::puts("slab_charge: all assertions passed");
   return 0;
 }

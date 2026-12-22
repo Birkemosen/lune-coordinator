@@ -5442,6 +5442,35 @@ void LuneTouchCoordinator::queue_ua_learned_writes_(size_t room_index, float con
   }
 }
 
+// A sync group whose loops each carried the room's total UA was split in the model
+// (coordinator_model.cpp repair_group_ua_); V6 keeps what Touch posts, so post the shares.
+void LuneTouchCoordinator::post_ua_repairs_() {
+  size_t zones[::lune_touch::MAX_HOUSE_ZONES];
+  size_t n = 0;
+  if (!take_state_lock_(100))
+    return;
+  n = model_.take_ua_reposts(zones, ::lune_touch::MAX_HOUSE_ZONES);
+  const int64_t epoch = current_epoch_s_();
+  for (size_t k = 0; k < n && ua_write_count_ < ::lune_touch::MAX_HOUSE_ZONES; k++) {
+    const auto *z = model_.zone(zones[k]);
+    if (z == nullptr)
+      continue;
+    const auto *node = model_.node(z->node_index);
+    if (node == nullptr || std::strcmp(node->firmware, "mock") == 0 || !node_supports_physics_writes_(*node))
+      continue;
+    UaWrite &w = ua_writes_[ua_write_count_++];
+    w.node = *node;
+    w.zone_index = z->zone_index;
+    w.ua_w_per_k = z->ua_learned_w_per_k;
+    w.confidence = z->ua_confidence;
+    w.observed_days = z->ua_observed_days;
+    w.epoch_s = epoch > 0 ? static_cast<uint32_t>(epoch) : 0;
+  }
+  give_state_lock_();
+  if (n > 0)
+    flush_ua_learned_writes_();
+}
+
 void LuneTouchCoordinator::flush_ua_learned_writes_() {
   for (size_t k = 0; k < ua_write_count_; k++) {
     const UaWrite &w = ua_writes_[k];
@@ -5522,6 +5551,8 @@ void LuneTouchCoordinator::poll_once_() {
       node_last_full_poll_ms_[i] = now;
     if (overview_ok || zones_ok)
       poll_node_motor_fault_(i, nodes[i], now);
+    if (zones_ok)
+      post_ua_repairs_();
     if (!overview_ok && !zones_ok) {
       poll_fail_count_++;
       snprintf(last_poll_error_, sizeof(last_poll_error_), "poll failed");

@@ -874,6 +874,55 @@ bool HouseModel::apply_v6_physics_mirror(size_t node_index, size_t zone_index,
   return false;
 }
 
+bool HouseModel::repair_group_ua_(size_t primary_index) {
+  const uint8_t members = live_[primary_index].group_members_mask;
+  if (members == 0 || (members & (members - 1)) == 0)
+    return false;
+  size_t idx[6]{};
+  size_t n = 0;
+  for (size_t zi = 0; zi < ZONES_PER_NODE && n < 6; zi++) {
+    if (((members >> zi) & 1U) == 0)
+      continue;
+    const size_t bi = find_binding_index_(zones_[primary_index].node_index, zi);
+    if (bi < zone_count_ && zones_[bi].enabled)
+      idx[n++] = bi;
+  }
+  if (n < 2)
+    return false;
+  const float first = zones_[idx[0]].ua_learned_w_per_k;
+  float prior_sum = 0.0f;
+  for (size_t k = 0; k < n; k++) {
+    const ZoneBinding &z = zones_[idx[k]];
+    if (!(z.ua_learned_w_per_k > 0.0f) || !(z.ua_prior_w_per_k > 0.0f) ||
+        std::fabs(z.ua_learned_w_per_k - first) > 0.01f * first)
+      return false;
+    prior_sum += z.ua_prior_w_per_k;
+  }
+  // Equal on every member and, as a sum, beyond what a room can learn against its priors.
+  if (!(first * static_cast<float>(n) > GROUP_UA_TOTAL_MAX_RATIO * prior_sum))
+    return false;
+  const float share = first / static_cast<float>(n);
+  for (size_t k = 0; k < n; k++) {
+    ZoneBinding &z = zones_[idx[k]];
+    z.ua_learned_w_per_k = share;
+    z.ua_effective_w_per_k = physics::ua_effective_w_per_k(z.ua_prior_w_per_k, share, z.ua_confidence,
+                                                           z.ua_observed_days);
+    z.ua_repost = true;
+  }
+  return true;
+}
+
+size_t HouseModel::take_ua_reposts(size_t *zone_indices, size_t capacity) {
+  size_t n = 0;
+  for (size_t i = 0; i < zone_count_ && n < capacity; i++) {
+    if (!zones_[i].ua_repost)
+      continue;
+    zones_[i].ua_repost = false;
+    zone_indices[n++] = i;
+  }
+  return n;
+}
+
 bool HouseModel::refresh_room_physics_aggregates(const char *room_id) {
   LogicalRoom *room = find_room_(room_id);
   if (room == nullptr)
@@ -914,6 +963,7 @@ bool HouseModel::refresh_room_physics_aggregates(const char *room_id) {
       continue;
     if (!same_text_(zones_[i].room_id, room_id))
       continue;
+    repair_group_ua_(i);
     const uint8_t members = live_[i].group_members_mask;
     if (members != 0 && (members & (members - 1)) != 0) {
       for (size_t zi = 0; zi < ZONES_PER_NODE; zi++) {

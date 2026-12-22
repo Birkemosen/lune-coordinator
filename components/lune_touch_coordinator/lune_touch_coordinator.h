@@ -1066,6 +1066,8 @@ class LuneTouchCoordinator : public esphome::Component {
   void queue_ua_learned_writes_(size_t room_index, float confidence, uint16_t observed_days,
                                 uint32_t epoch_s);
   void flush_ua_learned_writes_();
+  /// Write a group's repaired UA shares back to V6 (CoordinatorModel::repair_group_ua_).
+  void post_ua_repairs_();
   bool push_weighted_temperature_();
   bool sync_comfort_target_();
   bool step_flow_trim_();
