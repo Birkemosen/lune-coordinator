@@ -32,6 +32,13 @@ int main() {
   Room stale[2] = {{false, 18.0f, 22.0f}, {true, 22.1f, 22.0f}};
   assert(!step(false, stale, 2).active);
 
+  // A room pre-heating (slab charge / preload) tightens the margin although every room is
+  // within its band: the warm rooms must close so the heat goes to that room.
+  assert(!step(false, warm, 2, false).active);
+  assert(step(false, warm, 2, true).active);
+  assert(step(false, none, 2, true).active);   // no known room at all: still on
+  assert(!step(true, none, 2, false).active);  // released once nothing pre-heats
+
   std::printf("close_margin: all tests passed\n");
   return 0;
 }

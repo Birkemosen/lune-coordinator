@@ -87,6 +87,39 @@ static void test_room_loss() {
          "loss: sun relieves");
 }
 
+static void test_preload_above_target() {
+  ForecastHour hours[FORECAST_HOURS];
+  PreloadParams params{};
+  ZoneExposure zone{};
+  zone.exterior_walls = WALL_WEST;
+  zone.wind_exposure = 0.8f;
+  zone.solar_gain = 0.0f;
+  zone.thermal_lead_h = 12;
+  params.scheduled_setpoint_c = 23.0f;
+  params.indoor_ref_c = 23.0f;
+  params.comfort_band_c = 0.5f;
+  fill_calm(hours, FORECAST_HOURS);
+  hours[10] = ForecastHour{-4.0f, 15.0f, 270.0f, 0.0f};
+  PreloadDecision d = compute_zone_preload(hours, FORECAST_HOURS, 9, zone, params);
+  expect(d.offset_c > 0.0f, "preload above target: no current temperature → preload as before");
+  // 24.3 against 23.0: the storm hour cannot take it below 22.5 → no preload
+  params.has_current_temp = true;
+  params.current_temp_c = 24.3f;
+  d = compute_zone_preload(hours, FORECAST_HOURS, 9, zone, params);
+  expect(d.in_band_hold && near(d.offset_c, 0.0f) && near(d.planned_offset_c, 0.0f) && d.preload_end_h == 0,
+         "preload above target: stays in its band → no preload");
+  // a long, hard load that drains it below the band: preload even though it starts above target
+  for (size_t i = 10; i < 22; i++)
+    hours[i] = ForecastHour{-15.0f, 25.0f, 270.0f, 0.0f};
+  params.current_temp_c = 24.3f;
+  d = compute_zone_preload(hours, FORECAST_HOURS, 9, zone, params);
+  expect(!d.in_band_hold && d.offset_c > 0.0f, "preload above target: would leave its band → preload");
+  // at or below target: unchanged
+  params.current_temp_c = 22.9f;
+  d = compute_zone_preload(hours, FORECAST_HOURS, 9, zone, params);
+  expect(!d.in_band_hold && d.offset_c > 0.0f, "preload below target: unchanged");
+}
+
 static void test_preload_decision() {
   ForecastHour hours[FORECAST_HOURS];
   PreloadParams params{};
@@ -462,6 +495,7 @@ int main() {
   test_zone_hour_load();
   test_room_loss();
   test_preload_decision();
+  test_preload_above_target();
   test_priority_and_thermal();
   test_horizon_and_series();
   test_floor_lag();

@@ -102,6 +102,24 @@ inline bool should_auto_propose_room(const ZoneFields &zone) {
   return true;
 }
 
+// V6 `GET /api/v1/zones/{n}` → motor.fault: the last fault code of the loop's valve motor
+// ("NONE" when clear; OPEN_CIRCUIT, BLOCKED, TIMEOUT, OVERCURRENT, THERMAL, STALL,
+// MECHANICAL_OVERRUN, UNKNOWN otherwise). Anything but none/empty/missing is a fault. A missing
+// field is no fault, so firmware without it never excludes a room.
+inline bool motor_fault_active(const char *fault) {
+  if (fault == nullptr || fault[0] == '\0')
+    return false;
+  const char *none = "none";
+  size_t i = 0;
+  for (; none[i] != '\0'; i++) {
+    const char c = fault[i];
+    const char lower = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    if (lower != none[i])
+      return true;
+  }
+  return fault[i] != '\0';
+}
+
 // Map V6 zone payload → Touch live status. V6 `enabled:false` is unused;
 // `state`/`status` describe heat call for enabled outputs.
 inline const char *live_status_for_zone(const ZoneFields &zone) {

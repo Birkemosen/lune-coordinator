@@ -77,6 +77,13 @@ struct Params {
   /// Shortfall below this energy is ignored (kWh) — noise, not an episode.
   float min_deficit_kwh = 0.15f;
   size_t horizon_h = 24;
+  /// Longest charge the walk-back may plan (hours of spare floor power). Floors answer in
+  /// 4-6 h; a charge that would need more is cut to what these hours can store (and flagged
+  /// insufficient) instead of starting a day ahead. With the floor response time (max 5 h)
+  /// the lead stays under 12 h.
+  float max_charge_h = 6.0f;
+  /// The room may sink this far below its setpoint without a charge (comfort band).
+  float comfort_band_c = 0.5f;
 };
 
 struct Decision {
@@ -90,6 +97,7 @@ struct Decision {
   float charge_hours = 0.0f;  ///< Hours of spare floor power needed to store it
   int16_t start_in_h = -1;    ///< Hours until charging must start (≤0 = now)
   int16_t episode_in_h = -1;  ///< Hours until the shortfall begins
+  int16_t onset_in_h = -1;    ///< Hours until the loss starts to climb towards it (floor must be warm by then)
   int16_t episode_end_in_h = -1;  ///< Hours until it ends (exclusive)
 };
 
@@ -159,6 +167,16 @@ inline Decision plan(const Hour *hours, size_t count, size_t now_index, const Ro
     }
   }
   d.deficit_kwh = deficit_wh / 1000.0f;
+  // A room already above its band floor carries heat it can lose before it falls behind:
+  // (T_room - (setpoint - band)) x C covers that much of the deficit (23 Dec 2026: Stue Repo at
+  // 24.3 against a target of 23.0, forecast inside its band all day, still planned a charge).
+  if (std::isfinite(room.temp_c) && ep_start != end) {
+    const float c0 = room.c_slab_kwh_per_k > 0.0f ? room.c_slab_kwh_per_k
+                                                  : room.area_m2 * p.default_c_kwh_per_k_m2;
+    const float above = room.temp_c - (room.setpoint_c - p.comfort_band_c);
+    if (above > 0.0f)
+      d.deficit_kwh = std::max(0.0f, d.deficit_kwh - above * std::max(c0, 0.05f));
+  }
   if (ep_start == end || d.deficit_kwh < p.min_deficit_kwh)
     return d;
 
@@ -178,18 +196,32 @@ inline Decision plan(const Hour *hours, size_t count, size_t now_index, const Ro
 
   // Charging uses the floor's spare power in the hours before the episode
   // (walking back from its start). Hours until the stored energy is covered.
+  // The floor must be warm when the load starts to climb, not when it has peaked: walk the
+  // charge target back over the rising hours before the shortfall (loss still more than 5 %
+  // below the next hour's).
+  size_t onset = ep_start;
+  while (onset > now_index && hour_loss_w(hours[onset - 1], room, p) < 0.95f * hour_loss_w(hours[onset], room, p))
+    onset--;
+  d.onset_in_h = static_cast<int16_t>(onset - now_index);
   const float need_wh = store * std::max(c, 0.05f) * 1000.0f;
   float got_wh = 0.0f;
-  size_t k = ep_start;
-  while (k > 0 && got_wh < need_wh && (ep_start - k) < p.horizon_h) {
+  size_t k = onset;
+  const size_t max_back = std::min<size_t>(p.horizon_h, static_cast<size_t>(std::max(1.0f, std::ceil(p.max_charge_h))));
+  while (k > 0 && got_wh < need_wh && (onset - k) < max_back) {
     k--;
     const float spare = cap - hour_loss_w(hours[k], room, p);
     got_wh += std::max(0.0f, spare);
   }
-  d.charge_hours = static_cast<float>(ep_start - k);
+  if (got_wh < need_wh) {
+    // The spare power of the allowed hours cannot store it all: plan what it can.
+    d.insufficient = true;
+    store = got_wh / (std::max(c, 0.05f) * 1000.0f);
+    d.store_c = store;
+  }
+  d.charge_hours = static_cast<float>(onset - k);
   // The charge reaches the room one floor response time after it goes into the loop.
   const float margin_h = room.floor_lag_h > 0.0f ? std::min(room.floor_lag_h, 5.0f) : p.margin_h;
-  const float start_h = static_cast<float>(ep_start) - d.charge_hours - margin_h -
+  const float start_h = static_cast<float>(onset) - d.charge_hours - margin_h -
                         static_cast<float>(now_index);
   d.start_in_h = static_cast<int16_t>(std::floor(start_h));
   d.charge_now = d.start_in_h <= 0 && d.episode_end_in_h > 0;

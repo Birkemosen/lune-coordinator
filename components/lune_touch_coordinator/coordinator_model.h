@@ -157,6 +157,12 @@ struct ZoneBinding {
   float ua_effective_w_per_k{0.0f};
   float ua_confidence{0.0f};
   uint16_t ua_observed_days{0};
+  // Runtime-only (docs/ua_scope_contract.md): what V6's learned UA for this loop means.
+  // 0 = V6 reports no ua_scope (old firmware), 1 = "loop", 2 = "group" (the sync group's total).
+  uint8_t ua_scope{0};
+  // Runtime-only: Touch's own learned share of this loop (its daily learning). V6's value is
+  // mirrored over ua_learned_w_per_k on every poll; this one is kept for groups.
+  float ua_own_w_per_k{0.0f};
   uint32_t v6_data_revision{0};
   bool physics_conflict{false};
   bool walls_from_v6{false};
@@ -240,6 +246,9 @@ struct ZoneLiveState {
   bool heat_demand_fresh{false};
   // Runtime-only floor response time from V6 (learned, else its build prior); 0 = unknown.
   float floor_lag_h{0.0f};
+  // Runtime-only V6 motor fault (GET /api/v1/zones/{n} → motor.fault, anything but NONE).
+  bool motor_fault{false};
+  uint32_t motor_fault_ms{0};  // when it was last read (0 = never)
   // Runtime-only V6 temperature source: 'B' BLE, 'E' external (Wi-Fi), 'L' local probe, 0 = unknown.
   char temp_source{0};
 };
@@ -603,9 +612,17 @@ class HouseModel {
                                float ua_learned, float ua_effective, float ua_confidence,
                                uint16_t ua_observed_days, uint32_t v6_revision,
                                const char *ble_mac, const char *sensor_id, const char *group_id,
-                               bool *conflict_out = nullptr);
+                               bool *conflict_out = nullptr, uint8_t ua_scope = 0);
   // Recompute room aggregates (UA sum, walls union, floor_unset, BLE mismatch).
   bool refresh_room_physics_aggregates(const char *room_id);
+  /// The loops of a zone's V6 sync group (the zone itself first); 1 for a loop outside a group.
+  size_t group_loops(size_t index, size_t out[6]) const;
+  /// Touch's own learned UA for the zone's whole sync group (sum of the loops' shares), or for the
+  /// single loop. 0 when Touch has learned nothing.
+  float own_group_ua_w_per_k(size_t index) const;
+  /// A group loop whose V6 does not hold the group total (scope not "group") while Touch has a
+  /// learned value to write: the contract's write-back (group total, scope "group").
+  bool zone_needs_group_ua_write(size_t index, float *total_w_per_k) const;
   bool refresh_all_room_physics_aggregates();
   // Same-node groups cannot be merged on Touch (T3) — returns false with reason.
   bool move_group_to_room(const char *loop_id, const char *room_id, char *reject_reason,
@@ -681,6 +698,23 @@ class HouseModel {
     float last_c{0.0f};
   };
   size_t export_ua_day(UaDayPersist *out, size_t capacity) const;
+  // What the daily UA learning keeps between days (stored once a day, NVS "ua_learn"): each room's
+  // trend and spread, and Touch's own learned share of each loop (V6 holds only an ambiguous copy).
+  struct UaLearnPersist {
+    char room_id[32]{};
+    float trend_w_per_k{0.0f};
+    float cv{0.0f};
+  };
+  struct UaOwnPersist {
+    uint8_t node_index{0};
+    uint8_t zone_index{0};
+    uint8_t reserved[2]{};
+    float own_w_per_k{0.0f};
+  };
+  size_t export_ua_learning(UaLearnPersist *out, size_t capacity) const;
+  size_t export_ua_own(UaOwnPersist *out, size_t capacity) const;
+  void import_ua_learning(const UaLearnPersist *rooms, size_t room_count, const UaOwnPersist *own,
+                          size_t own_count);
   void import_ua_day(const UaDayPersist *in, size_t count);
   // Sum of the default-constant (uncalibrated) priors of the included rooms, so a
   // calibration does not feed back into the next one.
@@ -722,6 +756,19 @@ class HouseModel {
   static constexpr uint32_t SETPOINT_ECHO_MS = 90000;
   // Apply V6 group membership for a zone binding. Secondary members are detached from rooms.
   bool update_zone_floor_lag(size_t node_index, size_t zone_index, float floor_lag_h);
+  /// Record V6's motor fault state for a loop. False when the loop is not bound.
+  bool update_zone_motor_fault(size_t node_index, size_t zone_index, bool fault, uint32_t now_ms);
+  bool has_zone_binding(size_t node_index, size_t zone_index) const;
+  /// Index of the loop's binding (zone_count() when unbound) and its own fault flag, ignoring age.
+  size_t binding_index(size_t node_index, size_t zone_index) const { return find_binding_index_(node_index, zone_index); }
+  bool zone_motor_fault_flag(size_t index) const { return index < zone_count_ && live_[index].motor_fault; }
+  /// The loop, or any member of its V6 sync group, has a motor fault read within MOTOR_FAULT_FRESH_MS.
+  /// A faulted valve cannot deliver heat or close, so the room is left out of preload, slab charge,
+  /// the Odin lift and the close margin.
+  bool zone_motor_fault(size_t index, uint32_t now_ms) const;
+  /// Forget faults not re-read within MOTOR_FAULT_FRESH_MS (zone_motor_fault(i, 0) ignores age).
+  void expire_motor_faults(uint32_t now_ms);
+  static constexpr uint32_t MOTOR_FAULT_FRESH_MS = 15UL * 60UL * 1000UL;
   bool update_zone_temp_source(size_t node_index, size_t zone_index, const char *temp_source);
   bool update_zone_group_membership(size_t node_index, size_t zone_index,
                                     uint8_t group_primary_zone_1based, uint8_t members_mask,

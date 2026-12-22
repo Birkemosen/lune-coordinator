@@ -801,7 +801,7 @@ bool HouseModel::apply_v6_physics_mirror(size_t node_index, size_t zone_index,
                                          float ua_confidence, uint16_t ua_observed_days,
                                          uint32_t v6_revision, const char *ble_mac,
                                          const char *sensor_id, const char *group_id,
-                                         bool *conflict_out) {
+                                         bool *conflict_out, uint8_t ua_scope) {
   if (conflict_out != nullptr)
     *conflict_out = false;
   for (size_t i = 0; i < zone_count_; i++) {
@@ -809,6 +809,14 @@ bool HouseModel::apply_v6_physics_mirror(size_t node_index, size_t zone_index,
         zones_[i].zone_index != zone_index)
       continue;
     ZoneBinding &z = zones_[i];
+    z.ua_scope = ua_scope;
+    // Recovery without Touch's own value (new version, lost blob): V6's group total split over the loops.
+    if (ua_scope == 2 && !(z.ua_own_w_per_k > 0.0f) && std::isfinite(ua_learned) && ua_learned > 0.0f) {
+      size_t loops[6];
+      const size_t gn = group_loops(i, loops);
+      if (gn > 1)
+        z.ua_own_w_per_k = ua_learned / static_cast<float>(gn);
+    }
     // Conflict: Touch pending local walls edit vs V6 change between polls.
     // When walls_from_v6 is already true and values diverge after a Touch edit
     // that hasn't been acknowledged, V6 wins.
@@ -874,6 +882,45 @@ bool HouseModel::apply_v6_physics_mirror(size_t node_index, size_t zone_index,
   return false;
 }
 
+size_t HouseModel::group_loops(size_t index, size_t out[6]) const {
+  if (index >= zone_count_)
+    return 0;
+  size_t n = 0;
+  out[n++] = index;
+  const uint8_t members = live_[index].group_members_mask;
+  if (members == 0 || (members & (members - 1)) == 0)
+    return n;
+  for (size_t zi = 0; zi < ZONES_PER_NODE && n < 6; zi++) {
+    if (((members >> zi) & 1U) == 0)
+      continue;
+    const size_t bi = find_binding_index_(zones_[index].node_index, zi);
+    if (bi < zone_count_ && bi != index && zones_[bi].enabled)
+      out[n++] = bi;
+  }
+  return n;
+}
+
+float HouseModel::own_group_ua_w_per_k(size_t index) const {
+  size_t loops[6];
+  const size_t n = group_loops(index, loops);
+  float sum = 0.0f;
+  for (size_t k = 0; k < n; k++)
+    sum += zones_[loops[k]].ua_own_w_per_k > 0.0f ? zones_[loops[k]].ua_own_w_per_k : 0.0f;
+  return sum;
+}
+
+bool HouseModel::zone_needs_group_ua_write(size_t index, float *total_w_per_k) const {
+  size_t loops[6];
+  if (group_loops(index, loops) < 2 || zones_[index].ua_scope == 2)
+    return false;
+  const float total = own_group_ua_w_per_k(index);
+  if (!(total > 0.0f))
+    return false;
+  if (total_w_per_k != nullptr)
+    *total_w_per_k = total;
+  return true;
+}
+
 bool HouseModel::refresh_room_physics_aggregates(const char *room_id) {
   LogicalRoom *room = find_room_(room_id);
   if (room == nullptr)
@@ -900,10 +947,6 @@ bool HouseModel::refresh_room_physics_aggregates(const char *room_id) {
     walls |= z.exterior_walls & 0x0F;
     if (z.v6_area_m2 > 0.0f)
       area += z.v6_area_m2;
-    ua_prior += z.ua_prior_w_per_k > 0.0f ? z.ua_prior_w_per_k : 0.0f;
-    ua_learned += z.ua_learned_w_per_k > 0.0f ? z.ua_learned_w_per_k : 0.0f;
-    ua_eff += z.ua_effective_w_per_k > 0.0f ? z.ua_effective_w_per_k
-                                            : (z.ua_prior_w_per_k > 0.0f ? z.ua_prior_w_per_k : 0.0f);
     if (z.floor.unset || !physics::floor_provisioned(z.floor.slab_type, z.floor.covering))
       floor_unset = true;
     if (z.physics_conflict)
@@ -929,12 +972,32 @@ bool HouseModel::refresh_room_physics_aggregates(const char *room_id) {
     walls |= zones_[i].exterior_walls & 0x0F;
     if (zones_[i].v6_area_m2 > 0.0f)
       area += zones_[i].v6_area_m2;
-    ua_prior += zones_[i].ua_prior_w_per_k > 0.0f ? zones_[i].ua_prior_w_per_k : 0.0f;
-    ua_learned += zones_[i].ua_learned_w_per_k > 0.0f ? zones_[i].ua_learned_w_per_k : 0.0f;
-    ua_eff += zones_[i].ua_effective_w_per_k > 0.0f ? zones_[i].ua_effective_w_per_k
-                                                    : (zones_[i].ua_prior_w_per_k > 0.0f
-                                                           ? zones_[i].ua_prior_w_per_k
-                                                           : 0.0f);
+    // UA (docs/ua_scope_contract.md). One group is one UA, never a sum of member copies; a room
+    // of several groups (two manifolds) or loops sums them.
+    {
+      size_t loops[6];
+      const size_t gn = group_loops(i, loops);
+      float p = 0.0f, l = 0.0f, e = 0.0f;
+      for (size_t k = 0; k < gn; k++) {
+        const ZoneBinding &m = zones_[loops[k]];
+        p += m.ua_prior_w_per_k > 0.0f ? m.ua_prior_w_per_k : 0.0f;
+        l += m.ua_learned_w_per_k > 0.0f ? m.ua_learned_w_per_k : 0.0f;
+        e += m.ua_effective_w_per_k > 0.0f ? m.ua_effective_w_per_k
+                                           : (m.ua_prior_w_per_k > 0.0f ? m.ua_prior_w_per_k : 0.0f);
+      }
+      if (gn > 1 && zones_[i].ua_scope == 2) {
+        // V6 says every loop holds the group total: the primary's value is the group's.
+        l = zones_[i].ua_learned_w_per_k > 0.0f ? zones_[i].ua_learned_w_per_k : 0.0f;
+        e = l > 0.0f ? physics::ua_effective_w_per_k(p, l, zones_[i].ua_confidence, zones_[i].ua_observed_days) : p;
+      } else if (gn > 1 && zones_[i].ua_scope == 0) {
+        // V6 without ua_scope: its value for a group is ambiguous, use Touch's own.
+        l = own_group_ua_w_per_k(i);
+        e = l > 0.0f ? physics::ua_effective_w_per_k(p, l, zones_[i].ua_confidence, zones_[i].ua_observed_days) : p;
+      }
+      ua_prior += p;
+      ua_learned += l;
+      ua_eff += e;
+    }
     if (zones_[i].ua_confidence > conf)
       conf = zones_[i].ua_confidence;
     if (zones_[i].ua_observed_days > days)
@@ -1236,6 +1299,59 @@ size_t HouseModel::export_ua_day(UaDayPersist *out, size_t capacity) const {
   return n;
 }
 
+size_t HouseModel::export_ua_learning(UaLearnPersist *out, size_t capacity) const {
+  size_t n = 0;
+  for (size_t i = 0; i < room_count_ && i < MAX_HOUSE_ROOMS && out != nullptr && n < capacity; i++) {
+    if (rooms_[i].room_id[0] == '\0' || !(ua_trend_[i] > 0.0f))
+      continue;
+    UaLearnPersist &e = out[n++];
+    e = UaLearnPersist{};
+    copy_text_(e.room_id, sizeof(e.room_id), rooms_[i].room_id);
+    e.trend_w_per_k = ua_trend_[i];
+    e.cv = ua_cv_[i];
+  }
+  return n;
+}
+
+size_t HouseModel::export_ua_own(UaOwnPersist *out, size_t capacity) const {
+  size_t n = 0;
+  for (size_t i = 0; i < zone_count_ && out != nullptr && n < capacity; i++) {
+    if (!(zones_[i].ua_own_w_per_k > 0.0f))
+      continue;
+    UaOwnPersist &e = out[n++];
+    e = UaOwnPersist{};
+    e.node_index = static_cast<uint8_t>(zones_[i].node_index);
+    e.zone_index = static_cast<uint8_t>(zones_[i].zone_index);
+    e.own_w_per_k = zones_[i].ua_own_w_per_k;
+  }
+  return n;
+}
+
+void HouseModel::import_ua_learning(const UaLearnPersist *rooms, size_t room_count, const UaOwnPersist *own,
+                                    size_t own_count) {
+  for (size_t k = 0; k < room_count && rooms != nullptr; k++) {
+    const UaLearnPersist &e = rooms[k];
+    if (!std::isfinite(e.trend_w_per_k) || !(e.trend_w_per_k > 0.0f) || e.trend_w_per_k > 2000.0f)
+      continue;
+    for (size_t i = 0; i < room_count_ && i < MAX_HOUSE_ROOMS; i++) {
+      if (!same_text_(rooms_[i].room_id, e.room_id))
+        continue;
+      ua_trend_[i] = e.trend_w_per_k;
+      ua_cv_[i] = std::isfinite(e.cv) && e.cv > 0.0f && e.cv < 5.0f ? e.cv : 0.0f;
+      break;
+    }
+  }
+  for (size_t k = 0; k < own_count && own != nullptr; k++) {
+    const UaOwnPersist &e = own[k];
+    if (!std::isfinite(e.own_w_per_k) || !(e.own_w_per_k > 0.0f) || e.own_w_per_k > 2000.0f)
+      continue;
+    const size_t bi = find_binding_index_(e.node_index, e.zone_index);
+    if (bi < zone_count_)
+      zones_[bi].ua_own_w_per_k = e.own_w_per_k;
+  }
+  refresh_all_room_physics_aggregates();
+}
+
 void HouseModel::import_ua_day(const UaDayPersist *in, size_t count) {
   for (size_t k = 0; k < count && in != nullptr; k++) {
     const UaDayPersist &e = in[k];
@@ -1367,6 +1483,7 @@ size_t HouseModel::close_ua_day(UaDayResult *out, size_t capacity, bool learn) {
                               ? zones_[z].v6_area_m2 / room.total_area_m2
                               : 1.0f;
       zones_[z].ua_learned_w_per_k = blended * share;
+      zones_[z].ua_own_w_per_k = blended * share;
       zones_[z].ua_confidence = conf;
       zones_[z].ua_observed_days = days;
       const float loop_prior =
@@ -1645,6 +1762,45 @@ bool HouseModel::update_zone_floor_lag(size_t node_index, size_t zone_index, flo
     return false;
   live_[i].floor_lag_h = std::isfinite(floor_lag_h) && floor_lag_h > 0.0f ? floor_lag_h : 0.0f;
   return true;
+}
+
+bool HouseModel::update_zone_motor_fault(size_t node_index, size_t zone_index, bool fault, uint32_t now_ms) {
+  const size_t i = find_binding_index_(node_index, zone_index);
+  if (i >= zone_count_)
+    return false;
+  live_[i].motor_fault = fault;
+  live_[i].motor_fault_ms = now_ms == 0 ? 1 : now_ms;
+  return true;
+}
+
+bool HouseModel::has_zone_binding(size_t node_index, size_t zone_index) const {
+  return find_binding_index_(node_index, zone_index) < zone_count_;
+}
+
+bool HouseModel::zone_motor_fault(size_t index, uint32_t now_ms) const {
+  if (index >= zone_count_)
+    return false;
+  const auto faulted = [&](size_t k) {
+    return live_[k].motor_fault && live_[k].motor_fault_ms != 0 &&
+           (now_ms == 0 || static_cast<uint32_t>(now_ms - live_[k].motor_fault_ms) <= MOTOR_FAULT_FRESH_MS);
+  };
+  if (faulted(index))
+    return true;
+  const uint8_t mask = live_[index].group_members_mask;
+  for (uint8_t z = 0; z < 6 && mask != 0; z++) {
+    if ((mask & (1u << z)) == 0)
+      continue;
+    const size_t k = find_binding_index_(zones_[index].node_index, z);
+    if (k < zone_count_ && faulted(k))
+      return true;
+  }
+  return false;
+}
+
+void HouseModel::expire_motor_faults(uint32_t now_ms) {
+  for (size_t i = 0; i < zone_count_; i++)
+    if (live_[i].motor_fault && static_cast<uint32_t>(now_ms - live_[i].motor_fault_ms) > MOTOR_FAULT_FRESH_MS)
+      live_[i].motor_fault = false;
 }
 
 bool HouseModel::update_zone_temp_source(size_t node_index, size_t zone_index, const char *temp_source) {
@@ -2348,6 +2504,11 @@ StrategySnapshot HouseModel::strategy_snapshot(bool time_valid, uint8_t day_inde
     }
 
     const float deficit = target_c - use_temp_c;
+    // A room whose valve motor is faulted cannot take heat: it is not the coldest room, not a
+    // driver and not lagging (its temperature still counts in the house).
+    const bool motor_faulted = live != nullptr && zone_motor_fault(static_cast<size_t>(live - live_), 0);
+    if (motor_faulted)
+      continue;
     if (std::isfinite(deficit) && deficit > snapshot.coldest_deficit_c) {
       snapshot.coldest_deficit_c = deficit;
       copy_text_(snapshot.coldest_room_id, sizeof(snapshot.coldest_room_id), room.room_id);

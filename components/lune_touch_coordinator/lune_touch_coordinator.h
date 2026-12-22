@@ -50,6 +50,8 @@ struct ForecastHourState {
 struct ForecastDecisionState {
   // Solar hold-off (solar_holdoff.h): a negative offset ahead of forecast sun.
   bool solar_holdoff{false};
+  // V6 motor fault on this room's loop (or a group member): left out of preload, charge and lift.
+  bool motor_fault{false};
   float solar_peak_wm2{0.0f};
   int8_t solar_peak_in_h{-1};
   char room_id[32]{};
@@ -1017,6 +1019,8 @@ class LuneTouchCoordinator : public esphome::Component {
   bool save_preload_learning_();
   bool load_ua_day_();
   bool save_ua_day_();
+  bool load_ua_learning_();
+  bool save_ua_learning_();
   esp_err_t ua_day_load_err_{ESP_OK};  ///< NVS result of the last UA day load / store (GET /rooms)
   esp_err_t ua_day_save_err_{ESP_OK};
   int32_t ua_day_ymd_{0};        ///< Local date of the UA day being accumulated (0: none yet)
@@ -1054,6 +1058,7 @@ class LuneTouchCoordinator : public esphome::Component {
   struct UaWrite {
     ::lune_touch::PairedNode node;
     uint8_t zone_index{0};
+    bool group{false};  // ua_w_per_k is the sync group's total (scope "group")
     float ua_w_per_k{0.0f};
     float confidence{0.0f};
     uint16_t observed_days{0};
@@ -1061,9 +1066,12 @@ class LuneTouchCoordinator : public esphome::Component {
   };
   UaWrite ua_writes_[::lune_touch::MAX_HOUSE_ZONES]{};
   size_t ua_write_count_{0};
+  uint32_t ua_group_write_ms_[::lune_touch::MAX_HOUSE_ZONES]{};
   void queue_ua_learned_writes_(size_t room_index, float confidence, uint16_t observed_days,
                                 uint32_t epoch_s);
   void flush_ua_learned_writes_();
+  /// Write Touch's group UA total (scope "group") to group loops whose V6 does not hold it.
+  void post_ua_repairs_();
   bool push_weighted_temperature_();
   bool sync_comfort_target_();
   bool step_flow_trim_();
@@ -1196,6 +1204,10 @@ class LuneTouchCoordinator : public esphome::Component {
   uint32_t node_summary_skips_[::lune_touch::MAX_NODES]{};
   /// 1 = unchanged, 0 = changed, -1 = failed / unsupported.
   int poll_node_summary_(size_t node_index, const ::lune_touch::PairedNode &node);
+  /// One loop's motor fault per call (GET /api/v1/zones/{n}), round-robin, every 30 s per node.
+  void poll_node_motor_fault_(size_t node_index, const ::lune_touch::PairedNode &node, uint32_t now_ms);
+  uint8_t node_fault_next_zone_[::lune_touch::MAX_NODES]{};
+  uint32_t node_fault_poll_ms_[::lune_touch::MAX_NODES]{};
   /// Sends the leader's lease payload to every other trusted node.
   void fan_out_lease_(const char *leader_id, const char *payload, const char *shared_key);
   /// Per-zone absorb arm/disarm for slab charge windows (re-arms every 30 min).

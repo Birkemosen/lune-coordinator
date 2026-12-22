@@ -159,6 +159,22 @@ nothing about stored heat.
   `P_floor − P_loss` until the store is covered; start that many hours before, plus the
   room's floor response time from V6 (`floor_lag_h`: learned per loop, else from the floor's
   build; 1 h when V6 sends none).
+  A room above its band floor deducts `(T_room − (setpoint − 0.5)) × C_slab` from the deficit
+  before anything is planned (no charge, no lift for a warm room that stays in its band).
+  The charge target is the **onset** of the load, not its peak: the walk-back starts at the
+  first hour of the climb before the shortfall (loss rising by more than 5 % per hour;
+  `onset_in_h`), so the floor is warm when the wind starts to pick up (user, 22 Dec 2026).
+  The walk-back covers at most 6 h (`max_charge_h`), so a charge starts at most about
+  11 h ahead (6 h + the floor response time, ≤ 5 h). If those hours' spare power cannot store the
+  whole deficit, the planned store is cut to what they can and `insufficient` is set;
+  22 Dec 2026 a room near capacity even in calm hours got a ~24 h lead from the uncapped walk-back.
+
+**Warm rooms close while a room pre-heats.** While any room has a charge window open or
+an active preload (not a solar hold-off), Touch holds the house close margin (`close_margin.h`,
+0.3 °C, same route as for a cold room) on every V6, so rooms at or above their setpoint
+close near it and the heat goes to the pre-heating room. A room being charged keeps its
+absorb arm. It is a margin of 0.3 °C above target, not an exact close at setpoint, and
+needs *Balance between manifolds* on.
 
 **Action while the charge window is open** (from start to the end of the episode):
 - the room's setpoint offset is raised to at least `ΔT`, and
@@ -280,6 +296,9 @@ Enable with `POST /heat-source/control {"odin_enabled":1}` (Touch UI: Heat sourc
   rule as for a lag). Odin then stores the heat in the cheapest hours before the wind.
   Lifts from several reasons merge (`merge_lifts`): the union of their windows, the larger
   lift and the larger floor share.
+- **Slab charge and the band.** A slab charge opens the band's top by its lift and moves the
+  floor by `floor_share_for(share of rooms charging)`, like a preload, not the whole band for
+  one room. It is not lifted at all while the house temperature is at or above the house target.
 - **When.** Slab charge: from the charge start to the end of the episode (local wall-clock
   hours). Odin is free to heat earlier if that is cheaper. A dear hour may be lifted too,
   but it is weighed against heating earlier: heat stored `j` hours before it is needed

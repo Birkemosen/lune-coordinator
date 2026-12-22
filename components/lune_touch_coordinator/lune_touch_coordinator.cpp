@@ -123,6 +123,8 @@ static constexpr uint32_t PRELOAD_LEARN_MAGIC = 0x4C54504C;  // LTPL
 static constexpr uint16_t PRELOAD_LEARN_VERSION = 1;
 static constexpr uint32_t UA_DAY_MAGIC = 0x4C545544;  // LTUD
 static constexpr uint16_t UA_DAY_VERSION = 1;
+static constexpr uint32_t UA_LEARN_MAGIC = 0x4C54554C;  // LTUL
+static constexpr uint16_t UA_LEARN_VERSION = 1;
 static constexpr float LOAD_THRESHOLD = 1.0f;
 static constexpr float GAIN_C_PER_LOAD = 0.5f;
 static constexpr float COMFORT_BAND_C = 0.5f;
@@ -1659,6 +1661,18 @@ struct PersistedUaDay {
   ::lune_touch::HouseModel::UaDayPersist rooms[::lune_touch::MAX_HOUSE_ROOMS]{};
 };
 
+// What the daily UA learning keeps between days: written once a day (when a day was learned),
+// so a restart or an update does not lose it. Absent or of another version → ignored.
+struct PersistedUaLearn {
+  uint32_t magic{UA_LEARN_MAGIC};
+  uint16_t version{UA_LEARN_VERSION};
+  uint16_t room_count{0};
+  uint16_t own_count{0};
+  uint16_t reserved{0};
+  ::lune_touch::HouseModel::UaLearnPersist rooms[::lune_touch::MAX_HOUSE_ROOMS]{};
+  ::lune_touch::HouseModel::UaOwnPersist own[::lune_touch::MAX_HOUSE_ZONES]{};
+};
+
 void json_escape_(const char *src, char *out, size_t out_len) {
   if (out_len == 0)
     return;
@@ -1981,6 +1995,7 @@ void LuneTouchCoordinator::setup() {
   load_forecast_settings_();
   load_preload_learning_();
   load_ua_day_();
+  load_ua_learning_();
   load_settings_();
   load_odin_control_();
   model_.set_internal_gains_w(odin_control_.internal_gains_w);
@@ -3844,7 +3859,8 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   int pre_peak_in_h = -1;
   int pre_start_in_h = -1;
   float pre_share = NAN;
-  float coldest = NAN, house_c = NAN, band_floor_c = NAN;
+  float coldest = NAN, house_c = NAN, band_floor_c = NAN, house_target_c = NAN;
+  int charge_rooms = 0, all_rooms = 0;
   // Warm-ups the user started (room sheet or HA): each room's deficit and floor lag.
   lune_touch_odin::Warmups warmups{};
   float warm_deficit[lune_touch_odin::WARMUP_N];
@@ -3898,6 +3914,7 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     coldest = coldest_deficit_c_;
     lagging_share = strategy.lagging_share;
     house_c = strategy.has_physical_temperature ? strategy.physical_temperature_c : NAN;
+    house_target_c = strategy.has_house_target ? strategy.house_target_c : NAN;
     // The band's floor this hour before any lift: Odin's schedule as Touch keeps it, else
     // the house target less the comfort band.
     if (odin_owner_.has_user || odin_owner_.sync.on) {
@@ -3955,31 +3972,49 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
       for (size_t j = 0; j < i && !seen; j++)
         seen = forecast_decisions_[j].charge_episode && forecast_decisions_[j].charge_end_in_h > 0 &&
                std::strcmp(forecast_decisions_[j].room_id, d.room_id) == 0;
-      if (!seen)
+      if (!seen) {
         energy += d.charge_deficit_kwh;
+        charge_rooms++;
+      }
       start = std::min<int>(start, d.charge_start_in_h);
       end = std::max<int>(end, d.charge_end_in_h);
       if (d.charge_episode_in_h >= 0)
         charge_need_in_h = charge_need_in_h < 0 ? d.charge_episode_in_h : std::min<int>(charge_need_in_h, d.charge_episode_in_h);
+    }
+    for (size_t i = 0; i < forecast_decision_count_; i++) {
+      bool seen = false;
+      for (size_t j = 0; j < i && !seen; j++)
+        seen = std::strcmp(forecast_decisions_[j].room_id, forecast_decisions_[i].room_id) == 0;
+      if (!seen)
+        all_rooms++;
     }
     // Weather preload: rooms V6 raises ahead of wind or cold (a charge covers its own room).
     weather_preload_(nullptr, &pre_peak_in_h, &pre_share, &pre_lift_c, &pre_start_in_h);
     give_state_lock_();
   }
   lune_touch_odin::Lift charge{};
-  if (end > 0)
+  // A slab charge is a few rooms' heat: it opens the band's top and moves its floor only by
+  // the rooms' share of the house (floor_share_for), never the whole band for one room, and
+  // it is not lifted while the house is already at or above its target (22 Dec 2026: one
+  // room's charge raised the whole band 0.6 K at 23.3 °C against a 22.5 target).
+  const bool house_above_target =
+      std::isfinite(house_c) && std::isfinite(house_target_c) && house_c >= house_target_c;
+  if (end > 0 && !house_above_target) {
     charge = lune_touch_odin::make_lift(now_hour, start, end,
                                         lune_touch_odin::lift_for_energy(energy, thermal_mass, params),
                                         params);
+    if (charge.active() && all_rooms > 0)
+      charge.floor_share = lune_touch_odin::floor_share_for(static_cast<float>(charge_rooms) /
+                                                            static_cast<float>(all_rooms));
+  }
   // A room that lags (held demand): shift the band from the next hour for the
   // room's floor lag + 2 h (odin_comfort.h lag_lift), so Odin has at least an hour
   // to plan heat that reaches the room. Re-evaluated every cycle.
   // One or two lagging rooms open only the band's top over a wider window, so Odin
   // chooses the hours (odin_comfort.h floor_share_for), unless the room is well behind
   // (ColdRoomCall: more than twice the comfort band behind), which moves the whole band
-  // by the full allowed lift from this hour, so Odin must heat; a slab charge moves it all.
-  const float floor_share =
-      (charge.active() || cold_call) ? 1.0f : lune_touch_odin::floor_share_for(lagging_share);
+  // by the full allowed lift from this hour, so Odin must heat; a slab charge moves its rooms' share.
+  const float floor_share = cold_call ? 1.0f : lune_touch_odin::floor_share_for(lagging_share);
   // A cold-room call lifts by what the house and the room need (cold_call_lift_c), from
   // this hour when the room is well behind (COLD_URGENT_BANDS), else from the cheapest
   // start within a few hours (cold_call_start_in_h).
@@ -5367,8 +5402,10 @@ bool LuneTouchCoordinator::fetch_circulation_pump_() {
               queue_ua_learned_writes_(days[k].room_index, days[k].confidence, days[k].observed_days,
                                        static_cast<uint32_t>(epoch_now));
             // Touch keeps what it learned in its own registry too, not only on V6.
-            if (n > 0)
+            if (n > 0) {
               learning_dirty_ = true;
+              save_ua_learning_();  // once a day: the trend, its spread and Touch's own loop shares
+            }
             ua_day_saved_ms_ = 0;  // store the new day at once
           }
           if (ua_day_saved_ms_ == 0 || now_fetch_ms - ua_day_saved_ms_ >= 3600000UL) {
@@ -5406,7 +5443,14 @@ void LuneTouchCoordinator::queue_ua_learned_writes_(size_t room_index, float con
     return;
   for (size_t zi = 0; zi < model_.zone_count() && ua_write_count_ < ::lune_touch::MAX_HOUSE_ZONES; zi++) {
     const auto *z = model_.zone(zi);
-    if (z == nullptr || !model_.zone_in_room(zi, room->room_id) || !(z->ua_learned_w_per_k > 0.0f))
+    if (z == nullptr || !model_.zone_in_room(zi, room->room_id))
+      continue;
+    // A sync group's loops each get the GROUP total with scope "group"; a single loop its own
+    // value with scope "loop" (docs/ua_scope_contract.md).
+    size_t loops[6];
+    const bool group = model_.group_loops(zi, loops) > 1;
+    const float value = group ? model_.own_group_ua_w_per_k(zi) : z->ua_learned_w_per_k;
+    if (!(value > 0.0f))
       continue;
     const auto *node = model_.node(z->node_index);
     if (node == nullptr || std::strcmp(node->firmware, "mock") == 0 ||
@@ -5415,11 +5459,49 @@ void LuneTouchCoordinator::queue_ua_learned_writes_(size_t room_index, float con
     UaWrite &w = ua_writes_[ua_write_count_++];
     w.node = *node;
     w.zone_index = z->zone_index;
-    w.ua_w_per_k = z->ua_learned_w_per_k;
+    w.ua_w_per_k = value;
+    w.group = group;
     w.confidence = confidence;
     w.observed_days = observed_days;
     w.epoch_s = epoch_s;
   }
+}
+
+// A group loop whose V6 does not hold the group total (no ua_scope, or "loop": old data) gets
+// Touch's own group total with scope "group" (docs/ua_scope_contract.md), at most every 30 min
+// per loop. V6 without the field keeps what it gets; Touch ignores its value for groups.
+void LuneTouchCoordinator::post_ua_repairs_() {
+  static constexpr uint32_t REPEAT_MS = 30UL * 60UL * 1000UL;
+  const uint32_t now = esphome::millis();
+  if (!take_state_lock_(100))
+    return;
+  const int64_t epoch = current_epoch_s_();
+  size_t queued = 0;
+  for (size_t zi = 0; zi < model_.zone_count() && zi < ::lune_touch::MAX_HOUSE_ZONES &&
+                      ua_write_count_ < ::lune_touch::MAX_HOUSE_ZONES; zi++) {
+    float total = 0.0f;
+    if (!model_.zone_needs_group_ua_write(zi, &total))
+      continue;
+    if (ua_group_write_ms_[zi] != 0 && now - ua_group_write_ms_[zi] < REPEAT_MS)
+      continue;
+    const auto *z = model_.zone(zi);
+    const auto *node = z != nullptr ? model_.node(z->node_index) : nullptr;
+    if (node == nullptr || std::strcmp(node->firmware, "mock") == 0 || !node_supports_physics_writes_(*node))
+      continue;
+    ua_group_write_ms_[zi] = now == 0 ? 1 : now;
+    UaWrite &w = ua_writes_[ua_write_count_++];
+    w.node = *node;
+    w.zone_index = z->zone_index;
+    w.ua_w_per_k = total;
+    w.group = true;
+    w.confidence = z->ua_confidence;
+    w.observed_days = z->ua_observed_days;
+    w.epoch_s = epoch > 0 ? static_cast<uint32_t>(epoch) : 0;
+    queued++;
+  }
+  give_state_lock_();
+  if (queued > 0)
+    flush_ua_learned_writes_();
 }
 
 void LuneTouchCoordinator::flush_ua_learned_writes_() {
@@ -5430,8 +5512,8 @@ void LuneTouchCoordinator::flush_ua_learned_writes_() {
       continue;
     char payload[288];
     std::snprintf(payload, sizeof(payload),
-                  "{\"ua_w_per_k\":%.2f,\"confidence\":%.3f,\"observed_days\":%u,\"ts_epoch_s\":%lu}",
-                  w.ua_w_per_k, w.confidence, static_cast<unsigned>(w.observed_days),
+                  "{\"ua_w_per_k\":%.2f,\"scope\":\"%s\",\"confidence\":%.3f,\"observed_days\":%u,\"ts_epoch_s\":%lu}",
+                  w.ua_w_per_k, w.group ? "group" : "loop", w.confidence, static_cast<unsigned>(w.observed_days),
                   static_cast<unsigned long>(w.epoch_s));
     append_v6_auth_(payload, sizeof(payload));
     char url[192];
@@ -5500,6 +5582,10 @@ void LuneTouchCoordinator::poll_once_() {
     const bool zones_ok = poll_node_zones_(i, nodes[i], now);
     if (overview_ok && zones_ok)
       node_last_full_poll_ms_[i] = now;
+    if (overview_ok || zones_ok)
+      poll_node_motor_fault_(i, nodes[i], now);
+    if (zones_ok)
+      post_ua_repairs_();
     if (!overview_ok && !zones_ok) {
       poll_fail_count_++;
       snprintf(last_poll_error_, sizeof(last_poll_error_), "poll failed");
@@ -5523,6 +5609,70 @@ void LuneTouchCoordinator::poll_once_() {
     }
     learning_dirty_ = false;
     last_learning_save_ms_ = now;
+  }
+}
+
+// V6 keeps a loop's motor fault out of the zones list; only the zone's own route has it
+// (data.motor.fault, "NONE" when clear). A faulted valve (e.g. no end stop found) is held
+// closed until reset, so its room is left out of preload, slab charge, the Odin lift and the
+// close margin. One loop per call, every 30 s per node: a fault or its reset reaches Touch
+// within about three minutes.
+void LuneTouchCoordinator::poll_node_motor_fault_(size_t node_index, const ::lune_touch::PairedNode &node,
+                                                  uint32_t now_ms) {
+  static constexpr uint32_t PERIOD_MS = 30000UL;
+  if (node_index >= ::lune_touch::MAX_NODES || std::strcmp(node.firmware, "mock") == 0)
+    return;
+  if (node_fault_poll_ms_[node_index] != 0 && now_ms - node_fault_poll_ms_[node_index] < PERIOD_MS)
+    return;
+  const char *host = node.hostname[0] != '\0' ? node.hostname : node.fallback_ip;
+  if (host[0] == '\0')
+    return;
+  node_fault_poll_ms_[node_index] = now_ms == 0 ? 1 : now_ms;
+  // Next bound loop after the last one read.
+  uint8_t zone = node_fault_next_zone_[node_index] % 6;
+  bool found = false;
+  if (take_state_lock_(100)) {
+    for (uint8_t k = 0; k < 6 && !found; k++) {
+      const uint8_t z = static_cast<uint8_t>((zone + k) % 6);
+      if (model_.has_zone_binding(node_index, z)) {
+        zone = z;
+        found = true;
+      }
+    }
+    model_.expire_motor_faults(now_ms);
+    give_state_lock_();
+  }
+  if (!found)
+    return;
+  node_fault_next_zone_[node_index] = static_cast<uint8_t>((zone + 1) % 6);
+  char url[160];
+  std::snprintf(url, sizeof(url), "http://%s/api/v1/zones/%u", host, static_cast<unsigned>(zone + 1));
+  static char body[3072];  // one task polls; the zone's JSON is about 2 KB
+  int status = 0;
+  if (!fetch_json_(url, body, sizeof(body), &status, V6_HTTP_TIMEOUT_MS))
+    return;  // firmware without the route, or no answer: the last reading ages out
+  JsonDocument doc;
+  if (deserializeJson(doc, body))
+    return;
+  JsonVariantConst fault = doc["data"]["motor"]["fault"];
+  if (fault.isNull())
+    return;
+  const bool active = esphome::lune_touch_coordinator::v6_zones_parse::motor_fault_active(fault.as<const char *>());
+  bool changed = false;
+  if (take_state_lock_(100)) {
+    const size_t bi = model_.binding_index(node_index, zone);
+    changed = model_.zone_motor_fault_flag(bi) != active;
+    model_.update_zone_motor_fault(node_index, zone, active, now_ms);
+    give_state_lock_();
+  }
+  if (changed) {
+    char msg[96];
+    if (active)
+      std::snprintf(msg, sizeof(msg), "V6 zone %u motor fault %s: its room is left out of preheating",
+                    static_cast<unsigned>(zone + 1), fault.as<const char *>());
+    else
+      std::snprintf(msg, sizeof(msg), "V6 zone %u motor fault cleared", static_cast<unsigned>(zone + 1));
+    log_event_(active ? "warn" : "info", "v6", msg);
   }
 }
 
@@ -6589,6 +6739,11 @@ bool LuneTouchCoordinator::ingest_v6_zones_(size_t node_index, const char *body,
           zone["ua_learned_confidence"] | zone["ua_confidence"] | 0.0f;
       const uint16_t ua_days = static_cast<uint16_t>(
           zone["ua_learned_observed_days"] | zone["ua_observed_days"] | 0);
+      // ua_scope (docs/ua_scope_contract.md): what V6's learned UA for this loop means.
+      const char *scope_text = zone["ua_scope"].as<const char *>();
+      const uint8_t ua_scope = scope_text == nullptr ? 0
+                               : std::strcmp(scope_text, "group") == 0 ? 2
+                               : std::strcmp(scope_text, "loop") == 0 ? 1 : 0;
       const uint32_t v6_rev = zone["revision"] | zone["data_revision"] | 0U;
       const char *ble = zone["ble_mac"].as<const char *>();
       const char *sid = zone["sensor_id"].as<const char *>();
@@ -6600,7 +6755,7 @@ bool LuneTouchCoordinator::ingest_v6_zones_(size_t node_index, const char *body,
         model_.apply_v6_physics_mirror(node_index, zone_index, walls, area_m2, floor, ua_prior,
                                        ua_learned, ua_eff, ua_conf, ua_days, v6_rev,
                                        ble != nullptr ? ble : "", sid != nullptr ? sid : "",
-                                       gid != nullptr ? gid : "", &conflict);
+                                       gid != nullptr ? gid : "", &conflict, ua_scope);
         if (conflict)
           learning_dirty_ = true;  // force event emit path to notice
       }
@@ -6984,6 +7139,39 @@ bool LuneTouchCoordinator::save_ua_day_() {
   return err == ESP_OK;
 }
 
+bool LuneTouchCoordinator::load_ua_learning_() {
+  nvs_handle_t handle = 0;
+  if (open_touch_nvs_(WEATHER_NAMESPACE, NVS_READONLY, &handle) != ESP_OK)
+    return false;
+  static PersistedUaLearn blob;
+  blob = PersistedUaLearn{};
+  size_t len = sizeof(blob);
+  const esp_err_t err = nvs_get_blob(handle, "ua_learn", &blob, &len);
+  nvs_close(handle);
+  if (err != ESP_OK || len != sizeof(blob) || blob.magic != UA_LEARN_MAGIC || blob.version != UA_LEARN_VERSION ||
+      blob.room_count > ::lune_touch::MAX_HOUSE_ROOMS || blob.own_count > ::lune_touch::MAX_HOUSE_ZONES)
+    return false;
+  model_.import_ua_learning(blob.rooms, blob.room_count, blob.own, blob.own_count);
+  return true;
+}
+
+bool LuneTouchCoordinator::save_ua_learning_() {
+  static PersistedUaLearn blob;
+  blob = PersistedUaLearn{};
+  blob.room_count = static_cast<uint16_t>(model_.export_ua_learning(blob.rooms, ::lune_touch::MAX_HOUSE_ROOMS));
+  blob.own_count = static_cast<uint16_t>(model_.export_ua_own(blob.own, ::lune_touch::MAX_HOUSE_ZONES));
+  nvs_handle_t handle = 0;
+  if (open_touch_nvs_(WEATHER_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
+    return false;
+  esp_err_t err = nvs_set_blob(handle, "ua_learn", &blob, sizeof(blob));
+  if (err == ESP_OK)
+    err = nvs_commit(handle);
+  nvs_close(handle);
+  if (err != ESP_OK)
+    ESP_LOGW(TAG, "UA learning not stored: %s", esp_err_to_name(err));
+  return err == ESP_OK;
+}
+
 bool LuneTouchCoordinator::save_preload_learning_() {
   ensure_preload_learning_defaults_();
   PersistedPreloadLearning blob{};
@@ -7125,6 +7313,10 @@ void LuneTouchCoordinator::recompute_forecast_decisions_() {
     out.floor_lag_h = live != nullptr ? live->floor_lag_h : 0.0f;
     if (live == nullptr || !live->fresh)
       continue;
+    // A V6 motor fault (valve held closed until reset): no preload, charge or lift for the room.
+    out.motor_fault = model_.zone_motor_fault(i, esphome::millis());
+    if (out.motor_fault)
+      continue;
 
     hv6fc::ZoneExposure exposure{};
     // T4: walls from V6 union on the logical room; wind/solar from Touch room SoT.
@@ -7215,6 +7407,7 @@ void LuneTouchCoordinator::recompute_forecast_decisions_() {
       room_in.floor_lag_h = live->floor_lag_h;
       lune_touch_charge::Params cp{};
       cp.max_store_c = weather_max_boost_c_ > 0.0f ? weather_max_boost_c_ : 1.5f;
+      cp.comfort_band_c = COMFORT_BAND_C;
       const auto c = lune_touch_charge::plan(ch, hour_count, now_index, room_in, cp);
       out.charge_episode = c.episode;
       out.charge_now = c.charge_now;
@@ -10302,7 +10495,7 @@ bool LuneTouchCoordinator::poll_node_groups_(size_t node_index, const ::lune_tou
               z->node_index, z->zone_index, z->exterior_walls, z->v6_area_m2, z->floor,
               z->ua_prior_w_per_k, z->ua_learned_w_per_k, z->ua_effective_w_per_k,
               z->ua_confidence, z->ua_observed_days, z->v6_data_revision, mac,
-              z->sensor_id, z->group_id, nullptr);
+              z->sensor_id, z->group_id, nullptr, z->ua_scope);
         }
         const auto *room = model_.room_by_id(z->room_id);
         if (room != nullptr && !include) {
@@ -15209,7 +15402,7 @@ void LuneTouchCoordinator::write_forecast_json(char *buffer, size_t capacity) co
              "\"odin_timing_bias\":%s,\"solar\":{\"holdoff\":%s,\"peak_wm2\":%.0f,\"peak_in_h\":%d},"
              "\"charge\":{\"episode\":%s,\"now\":%s,\"insufficient\":%s,\"store_c\":%.2f,"
              "\"deficit_kwh\":%.2f,\"floor_capacity_w\":%.0f,\"peak_loss_w\":%.0f,"
-             "\"start_in_h\":%d,\"episode_in_h\":%d,\"end_in_h\":%d}}",
+             "\"start_in_h\":%d,\"episode_in_h\":%d,\"end_in_h\":%d},\"motor_fault\":%s}",
              i ? "," : "", room_id, room_name, static_cast<unsigned>(d.node_index),
              static_cast<unsigned>(d.zone_index), d.comfort_setpoint_c,
              static_cast<unsigned>(d.priority), d.offset_c, d.peak_load,
@@ -15225,7 +15418,8 @@ void LuneTouchCoordinator::write_forecast_json(char *buffer, size_t capacity) co
              d.charge_episode ? "true" : "false", d.charge_now ? "true" : "false",
              d.charge_insufficient ? "true" : "false", d.charge_store_c, d.charge_deficit_kwh,
              d.floor_capacity_w, d.peak_loss_w, static_cast<int>(d.charge_start_in_h),
-             static_cast<int>(d.charge_episode_in_h), static_cast<int>(d.charge_end_in_h));
+             static_cast<int>(d.charge_episode_in_h), static_cast<int>(d.charge_end_in_h),
+             d.motor_fault ? "true" : "false");
   }
   // Cap plan-vs-reality to the last 12 history hours so the envelope stays under
   // the dashboard response budget (hours already dominate the payload).
@@ -18671,13 +18865,23 @@ void LuneTouchCoordinator::run_close_margin_(uint32_t now_ms) {
     if (room != nullptr && (!room->enabled || !room->include_in_house_temperature))
       continue;
     // A sync group is one unit: V6 controls it on the members' mean.
+    // A faulted valve cannot open for a cold room (nor close on a warm one): it does not count.
+    if (model_.zone_motor_fault(i, now_ms))
+      continue;
     const float temp = model_.group_mean_temperature_c(i);
     rooms[n] = cm::Room{live->fresh && live->has_setpoint && std::isfinite(temp), temp, live->setpoint_c};
     zone_of[n] = i;
     n++;
   }
   const bool enabled = heat_source_.house_balance_enabled;
-  const auto r = cm::step(cm_active_, rooms, n);
+  // A room pre-heating (slab charge or weather preload, not a solar hold-off): the heat
+  // must go there, so the warm rooms close near their target as for a cold room.
+  bool preheat = false;
+  for (size_t i = 0; i < forecast_decision_count_ && !preheat; i++) {
+    const auto &d = forecast_decisions_[i];
+    preheat = d.charge_now || (d.active && !d.solar_holdoff && d.offset_c > 0.01f);
+  }
+  const auto r = cm::step(cm_active_, rooms, n, preheat);
   const bool was_active = cm_active_;
   cm_active_ = enabled && r.active;
   cm_coldest_zone_ = r.coldest >= 0 ? static_cast<int>(zone_of[r.coldest]) : -1;
@@ -18710,7 +18914,9 @@ void LuneTouchCoordinator::run_close_margin_(uint32_t now_ms) {
   give_state_lock_();
   if (active != was_active) {
     char msg[96];
-    if (active)
+    if (active && !(deficit > cm::COLD_OFF_K))
+      snprintf(msg, sizeof(msg), "close margin %.1f: a room is pre-heating", cm::TIGHT_MARGIN_C);
+    else if (active)
       snprintf(msg, sizeof(msg), "close margin %.1f: %s %.1f K below target", cm::TIGHT_MARGIN_C,
                room_name[0] != '\0' ? room_name : "a room", deficit);
     else

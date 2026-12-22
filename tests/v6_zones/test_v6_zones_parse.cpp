@@ -17,6 +17,16 @@ static void expect(bool cond, const char *what) {
   }
 }
 
+static void test_motor_fault() {
+  expect(!motor_fault_active(nullptr) && !motor_fault_active(""), "motor fault: missing or empty = none");
+  expect(!motor_fault_active("NONE") && !motor_fault_active("none") && !motor_fault_active("None"),
+         "motor fault: NONE in any case = clear");
+  expect(motor_fault_active("OPEN_CIRCUIT") && motor_fault_active("MECHANICAL_OVERRUN") &&
+             motor_fault_active("STALL") && motor_fault_active("UNKNOWN"),
+         "motor fault: a fault code counts");
+  expect(motor_fault_active("NONEX") && motor_fault_active("no"), "motor fault: only the exact word none is clear");
+}
+
 static void test_legacy_no_group_info() {
   ZoneFields zone{};
   zone.zone_number = 2;
@@ -103,6 +113,7 @@ static void test_heat_demand_mapping() {
 }
 
 int main() {
+  test_motor_fault();
   test_legacy_no_group_info();
   test_grouped_primary_and_secondary();
   test_enabled_maps_to_unused();

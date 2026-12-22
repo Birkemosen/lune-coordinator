@@ -2,6 +2,24 @@
 
 ## Unreleased (for v1.0.0)
 
+### Preload only above target when the floor must be ready; a V6 motor fault leaves the room out
+- A room more than its comfort band above its target is no longer preloaded when it would stay inside its band over the horizon without it (23 Dec 2026: Stue Repo at 24.3 °C against 23.0 got «+1.5 °C»). It is still preloaded above target when it would otherwise leave the band, so the floor is warm and ready before a quick load.
+- Touch reads each V6 loop's motor fault (`GET /api/v1/zones/{n}` → `motor.fault`, one loop per node every 30 s, forgotten after 15 min unread). A room with a faulted loop (or sync-group member) gets no preload, slab charge or Odin lift, does not count as the coldest or driving room, and does not trigger the close margin. `GET /forecast` → `decisions[].motor_fault`; the log says when a fault appears or is cleared.
+
+### The daily UA learning survives a restart or an update
+- Touch kept its own learned loop shares of a sync group, and the learning's trend and spread, in RAM only, so a restart lost them (a group then fell back to its priors until the next learned day, and the trend restarted from the room's value). They are now stored once a day, when a day was learned (NVS `weather/ua_learn`, about 1.2 KB, read back at start; an absent or unknown blob changes nothing, so an update loses no setting). With a V6 that reports `ua_scope` `group`, the shares are also rebuilt from V6's group total. The day's running totals were already stored hourly.
+
+### A sync group's UA is counted once (ua_scope contract with V6)
+- Stue Repo (two loops) had the room's total learned UA, 76.9 W/K, stored on each loop in V6; Touch summed the loops, so slab charge saw 153.8 W/K, a permanent deficit even in calm 5 °C air. A learned UA now carries a scope (`ua_scope`: `loop` or `group`, [`docs/ua_scope_contract.md`](docs/ua_scope_contract.md)). Touch writes a group's total to each loop with scope `group`, reads the primary's value as the group's, sums one value per group for a room on two manifolds, and for a V6 without the field uses its own learned value (priors until its next daily learning after a restart). This replaces the earlier 2.5 × priors guess.
+
+### Slab charge no longer lifts the whole house a day ahead
+- One wind-exposed room could start a slab charge about 24 h ahead in mild weather (22 Dec 2026: 5–9 °C, wind from 3 to 9–10 m/s): the walk-back over spare floor power ran across the whole horizon when the room's calm-hour loss was close to the floor's capacity. The walk-back now covers at most 6 h (`max_charge_h`); with the floor response time (at most 5 h) a charge starts at most 11 h ahead, and what those hours cannot store is not planned (`insufficient`).
+- The floor must be warm when the wind starts to rise, not at its peak: the charge target is the onset of the climb before the shortfall (`onset_in_h`).
+- A room above its band floor carries heat it can lose before it falls behind: its excess over (setpoint − 0.5 °C) × slab mass is deducted from the deficit, so a room at 24.3 °C against a 23.0 target (Stue Repo, 23 Dec) no longer plans a charge.
+- A slab charge lifts Odin's comfort band by the charging rooms' share of the house like a weather preload (`floor_share_for`), no longer the whole band for one room, and not at all while the house is at or above its target.
+- While a room is pre-heating (slab charge or weather preload), Touch sends V6 the tight close margin (0.3 °C) as for a cold room, so warm rooms close near their target and the heat goes to the room that needs it. Needs *Balance between manifolds* on, as before.
+- The heat sheet's weather status «Preheating 1 room» showed the key `tile.weatherStatus1`; it and eight more strings the page uses (stepper labels, heat-pump flow notes, planner chart labels, learned wind) are now shipped to the page.
+
 ### Opvarmningsplan shows Touch's own 48 h plan (shadow)
 - Touch now plans the house's heat itself, in shadow: each hour (and when the planner's settings, the weather or the prices change) it plans 48 h from the current hour with its own weather forecast, the €/kWh prices it pushes to Odin and the house target ± comfort band, and shows it on Opvarmningsplan — planned heat over the price, the flow to the floors that heat needs, and the house temperature the plan expects against the band. Nothing is sent to Asgard or Odin.
 - The planner uses the two-mass house model and the heat-pump and floor-circuit model from the replay (components/planner/), with start values fitted on this house's 2 Oct–16 Nov 2026 history; the Lært model panel shows them as «Startværdi» with a COP table by output. Until Touch tracks its floors, each plan starts with the floors where they would stand if the house held its temperature. Learning on Touch, rooms and plan-versus-actual come later (F3).
