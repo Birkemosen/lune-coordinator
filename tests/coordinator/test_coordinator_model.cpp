@@ -842,6 +842,84 @@ static void test_group_ua_scope() {
   }
 }
 
+static void test_ua_learning_persists() {
+  // What the daily learning keeps must survive a restart: the room's trend and spread, and Touch's own
+  // loop shares of a sync group (V6 holds only an ambiguous copy of them).
+  FloorMirror floor{};
+  floor.unset = false;
+  std::strncpy(floor.slab_type, "cast_concrete", sizeof(floor.slab_type) - 1);
+  std::strncpy(floor.covering, "tile_stone", sizeof(floor.covering) - 1);
+  auto build = [&](HouseModel &m) {
+    m.set_internal_gains_w(0.0f);
+    m.upsert_node("v6-a", "a.local", "", "lune-v6", "1.0", NodeTrust::TRUSTED);
+    m.bind_zone("repo", "Stue Repo", 0, 3);
+    m.bind_unassigned_group(0, 4, "Stue", ZoneNameSource::V6);
+    m.update_zone_group_membership(0, 3, 4, 0x18, true);
+    m.update_zone_group_membership(0, 4, 4, 0x18, false);
+    for (size_t z = 3; z <= 4; z++)
+      m.apply_v6_physics_mirror(0, z, 0x0C, 24.5f, floor, 23.7f, 76.9f, 76.9f, 0.9f, 20, 1, "", "", "g", nullptr, 0);
+  };
+  HouseModel before;
+  build(before);
+  const float step_h = 5.0f / 60.0f;
+  uint32_t tt = 1000;
+  before.accumulate_ua_day(3.0f, 1.0f);
+  for (float h = 0.0f; h < 24.0f; h += step_h) {
+    tt += 300000;
+    before.update_zone_live_by_binding(0, 3, 21.0f, true, 21.0f, true, "heat", true, tt, 50.0f, true);
+    before.update_zone_live_by_binding(0, 4, 21.0f, true, 21.0f, true, "heat", true, tt, 50.0f, true);
+    before.allocate_delivered_kwh(22.5f * 40.0f / 1000.0f * step_h, tt);
+    before.accumulate_ua_day(step_h, 1.0f);
+  }
+  HouseModel::UaDayResult out[4];
+  expect(before.close_ua_day(out, 4) == 1, "persist: a day is learned");
+  HouseModel::UaLearnPersist rooms[4];
+  HouseModel::UaOwnPersist own[8];
+  const size_t rn = before.export_ua_learning(rooms, 4);
+  const size_t on = before.export_ua_own(own, 8);
+  expect(rn == 1 && std::strcmp(rooms[0].room_id, "repo") == 0 && rooms[0].trend_w_per_k > 40.0f && on == 2,
+         "persist: the room's trend and both loop shares are exported");
+
+  // A restart: the registry is back, the learning blob is imported, V6 still shows the old copy.
+  HouseModel after;
+  build(after);
+  expect(after.own_group_ua_w_per_k(0) == 0.0f, "persist: nothing own before the import");
+  after.import_ua_learning(rooms, rn, own, on);
+  expect(std::fabs(after.own_group_ua_w_per_k(0) - before.own_group_ua_w_per_k(0)) < 0.01f &&
+             std::fabs(after.room_by_id("repo")->ua_learned_w_per_k - 45.0f) < 0.5f,
+         "persist: the group UA is Touch's own (45) again after a restart");
+  // The trend carries on: the next day continues the EWMA instead of starting from the room's value.
+  HouseModel::UaLearnPersist again[4];
+  expect(after.export_ua_learning(again, 4) == 1 && std::fabs(again[0].trend_w_per_k - rooms[0].trend_w_per_k) < 0.001f &&
+             std::fabs(again[0].cv - rooms[0].cv) < 0.001f,
+         "persist: trend and spread survive the round trip");
+  // Bad data is refused: NaN, zero, unknown loops and rooms.
+  HouseModel junk;
+  build(junk);
+  HouseModel::UaLearnPersist bad_room{};
+  std::strncpy(bad_room.room_id, "nowhere", sizeof(bad_room.room_id) - 1);
+  bad_room.trend_w_per_k = 30.0f;
+  HouseModel::UaOwnPersist bad_own[3]{};
+  bad_own[0].node_index = 0; bad_own[0].zone_index = 3; bad_own[0].own_w_per_k = NAN;
+  bad_own[1].node_index = 3; bad_own[1].zone_index = 5; bad_own[1].own_w_per_k = 20.0f;
+  bad_own[2].node_index = 0; bad_own[2].zone_index = 4; bad_own[2].own_w_per_k = -5.0f;
+  junk.import_ua_learning(&bad_room, 1, bad_own, 3);
+  expect(junk.own_group_ua_w_per_k(0) == 0.0f, "persist: NaN, negative and unknown entries are ignored");
+
+  // Without the blob (the first start of this version) V6's group total, when it reports scope group,
+  // gives the loops their shares back.
+  HouseModel rec;
+  rec.upsert_node("v6-a", "a.local", "", "lune-v6", "1.0", NodeTrust::TRUSTED);
+  rec.bind_zone("repo", "Stue Repo", 0, 3);
+  rec.bind_unassigned_group(0, 4, "Stue", ZoneNameSource::V6);
+  rec.update_zone_group_membership(0, 3, 4, 0x18, true);
+  rec.update_zone_group_membership(0, 4, 4, 0x18, false);
+  for (size_t z = 3; z <= 4; z++)
+    rec.apply_v6_physics_mirror(0, z, 0x0C, 24.5f, floor, 23.7f, 45.0f, 45.0f, 0.9f, 20, 1, "", "", "g", nullptr, 2);
+  expect(std::fabs(rec.own_group_ua_w_per_k(0) - 45.0f) < 0.5f,
+         "persist: Touch's own shares are recovered from V6's group total (scope group)");
+}
+
 static void test_driver_needs_saturated_loop() {
   // A lagging room lifts the house target (Odin's schedule) only when its manifold
   // says RAISE for its loop; otherwise V6 moves the flow there itself.
@@ -1859,6 +1937,7 @@ int main() {
   test_motor_fault_state();
   test_motor_fault_leaves_strategy();
   test_group_ua_scope();
+  test_ua_learning_persists();
   test_same_node_merge_rejected();
   test_ua_physics_mirror_and_index_room();
   test_physics_conflict_clears_once_v6_wins();

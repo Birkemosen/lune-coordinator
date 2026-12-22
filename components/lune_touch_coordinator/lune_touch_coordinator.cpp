@@ -123,6 +123,8 @@ static constexpr uint32_t PRELOAD_LEARN_MAGIC = 0x4C54504C;  // LTPL
 static constexpr uint16_t PRELOAD_LEARN_VERSION = 1;
 static constexpr uint32_t UA_DAY_MAGIC = 0x4C545544;  // LTUD
 static constexpr uint16_t UA_DAY_VERSION = 1;
+static constexpr uint32_t UA_LEARN_MAGIC = 0x4C54554C;  // LTUL
+static constexpr uint16_t UA_LEARN_VERSION = 1;
 static constexpr float LOAD_THRESHOLD = 1.0f;
 static constexpr float GAIN_C_PER_LOAD = 0.5f;
 static constexpr float COMFORT_BAND_C = 0.5f;
@@ -1659,6 +1661,18 @@ struct PersistedUaDay {
   ::lune_touch::HouseModel::UaDayPersist rooms[::lune_touch::MAX_HOUSE_ROOMS]{};
 };
 
+// What the daily UA learning keeps between days: written once a day (when a day was learned),
+// so a restart or an update does not lose it. Absent or of another version → ignored.
+struct PersistedUaLearn {
+  uint32_t magic{UA_LEARN_MAGIC};
+  uint16_t version{UA_LEARN_VERSION};
+  uint16_t room_count{0};
+  uint16_t own_count{0};
+  uint16_t reserved{0};
+  ::lune_touch::HouseModel::UaLearnPersist rooms[::lune_touch::MAX_HOUSE_ROOMS]{};
+  ::lune_touch::HouseModel::UaOwnPersist own[::lune_touch::MAX_HOUSE_ZONES]{};
+};
+
 void json_escape_(const char *src, char *out, size_t out_len) {
   if (out_len == 0)
     return;
@@ -1981,6 +1995,7 @@ void LuneTouchCoordinator::setup() {
   load_forecast_settings_();
   load_preload_learning_();
   load_ua_day_();
+  load_ua_learning_();
   load_settings_();
   load_odin_control_();
   model_.set_internal_gains_w(odin_control_.internal_gains_w);
@@ -5387,8 +5402,10 @@ bool LuneTouchCoordinator::fetch_circulation_pump_() {
               queue_ua_learned_writes_(days[k].room_index, days[k].confidence, days[k].observed_days,
                                        static_cast<uint32_t>(epoch_now));
             // Touch keeps what it learned in its own registry too, not only on V6.
-            if (n > 0)
+            if (n > 0) {
               learning_dirty_ = true;
+              save_ua_learning_();  // once a day: the trend, its spread and Touch's own loop shares
+            }
             ua_day_saved_ms_ = 0;  // store the new day at once
           }
           if (ua_day_saved_ms_ == 0 || now_fetch_ms - ua_day_saved_ms_ >= 3600000UL) {
@@ -7119,6 +7136,39 @@ bool LuneTouchCoordinator::save_ua_day_() {
   ua_day_save_err_ = err;
   if (err != ESP_OK)
     ESP_LOGW(TAG, "UA day not stored: %s (%u bytes)", esp_err_to_name(err), static_cast<unsigned>(sizeof(blob)));
+  return err == ESP_OK;
+}
+
+bool LuneTouchCoordinator::load_ua_learning_() {
+  nvs_handle_t handle = 0;
+  if (open_touch_nvs_(WEATHER_NAMESPACE, NVS_READONLY, &handle) != ESP_OK)
+    return false;
+  static PersistedUaLearn blob;
+  blob = PersistedUaLearn{};
+  size_t len = sizeof(blob);
+  const esp_err_t err = nvs_get_blob(handle, "ua_learn", &blob, &len);
+  nvs_close(handle);
+  if (err != ESP_OK || len != sizeof(blob) || blob.magic != UA_LEARN_MAGIC || blob.version != UA_LEARN_VERSION ||
+      blob.room_count > ::lune_touch::MAX_HOUSE_ROOMS || blob.own_count > ::lune_touch::MAX_HOUSE_ZONES)
+    return false;
+  model_.import_ua_learning(blob.rooms, blob.room_count, blob.own, blob.own_count);
+  return true;
+}
+
+bool LuneTouchCoordinator::save_ua_learning_() {
+  static PersistedUaLearn blob;
+  blob = PersistedUaLearn{};
+  blob.room_count = static_cast<uint16_t>(model_.export_ua_learning(blob.rooms, ::lune_touch::MAX_HOUSE_ROOMS));
+  blob.own_count = static_cast<uint16_t>(model_.export_ua_own(blob.own, ::lune_touch::MAX_HOUSE_ZONES));
+  nvs_handle_t handle = 0;
+  if (open_touch_nvs_(WEATHER_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
+    return false;
+  esp_err_t err = nvs_set_blob(handle, "ua_learn", &blob, sizeof(blob));
+  if (err == ESP_OK)
+    err = nvs_commit(handle);
+  nvs_close(handle);
+  if (err != ESP_OK)
+    ESP_LOGW(TAG, "UA learning not stored: %s", esp_err_to_name(err));
   return err == ESP_OK;
 }
 

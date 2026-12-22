@@ -698,6 +698,23 @@ class HouseModel {
     float last_c{0.0f};
   };
   size_t export_ua_day(UaDayPersist *out, size_t capacity) const;
+  // What the daily UA learning keeps between days (stored once a day, NVS "ua_learn"): each room's
+  // trend and spread, and Touch's own learned share of each loop (V6 holds only an ambiguous copy).
+  struct UaLearnPersist {
+    char room_id[32]{};
+    float trend_w_per_k{0.0f};
+    float cv{0.0f};
+  };
+  struct UaOwnPersist {
+    uint8_t node_index{0};
+    uint8_t zone_index{0};
+    uint8_t reserved[2]{};
+    float own_w_per_k{0.0f};
+  };
+  size_t export_ua_learning(UaLearnPersist *out, size_t capacity) const;
+  size_t export_ua_own(UaOwnPersist *out, size_t capacity) const;
+  void import_ua_learning(const UaLearnPersist *rooms, size_t room_count, const UaOwnPersist *own,
+                          size_t own_count);
   void import_ua_day(const UaDayPersist *in, size_t count);
   // Sum of the default-constant (uncalibrated) priors of the included rooms, so a
   // calibration does not feed back into the next one.

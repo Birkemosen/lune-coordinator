@@ -1019,6 +1019,8 @@ class LuneTouchCoordinator : public esphome::Component {
   bool save_preload_learning_();
   bool load_ua_day_();
   bool save_ua_day_();
+  bool load_ua_learning_();
+  bool save_ua_learning_();
   esp_err_t ua_day_load_err_{ESP_OK};  ///< NVS result of the last UA day load / store (GET /rooms)
   esp_err_t ua_day_save_err_{ESP_OK};
   int32_t ua_day_ymd_{0};        ///< Local date of the UA day being accumulated (0: none yet)

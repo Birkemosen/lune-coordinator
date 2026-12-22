@@ -810,6 +810,13 @@ bool HouseModel::apply_v6_physics_mirror(size_t node_index, size_t zone_index,
       continue;
     ZoneBinding &z = zones_[i];
     z.ua_scope = ua_scope;
+    // Recovery without Touch's own value (new version, lost blob): V6's group total split over the loops.
+    if (ua_scope == 2 && !(z.ua_own_w_per_k > 0.0f) && std::isfinite(ua_learned) && ua_learned > 0.0f) {
+      size_t loops[6];
+      const size_t gn = group_loops(i, loops);
+      if (gn > 1)
+        z.ua_own_w_per_k = ua_learned / static_cast<float>(gn);
+    }
     // Conflict: Touch pending local walls edit vs V6 change between polls.
     // When walls_from_v6 is already true and values diverge after a Touch edit
     // that hasn't been acknowledged, V6 wins.
@@ -1290,6 +1297,59 @@ size_t HouseModel::export_ua_day(UaDayPersist *out, size_t capacity) const {
     e.last_c = ua_day_[i].last_c;
   }
   return n;
+}
+
+size_t HouseModel::export_ua_learning(UaLearnPersist *out, size_t capacity) const {
+  size_t n = 0;
+  for (size_t i = 0; i < room_count_ && i < MAX_HOUSE_ROOMS && out != nullptr && n < capacity; i++) {
+    if (rooms_[i].room_id[0] == '\0' || !(ua_trend_[i] > 0.0f))
+      continue;
+    UaLearnPersist &e = out[n++];
+    e = UaLearnPersist{};
+    copy_text_(e.room_id, sizeof(e.room_id), rooms_[i].room_id);
+    e.trend_w_per_k = ua_trend_[i];
+    e.cv = ua_cv_[i];
+  }
+  return n;
+}
+
+size_t HouseModel::export_ua_own(UaOwnPersist *out, size_t capacity) const {
+  size_t n = 0;
+  for (size_t i = 0; i < zone_count_ && out != nullptr && n < capacity; i++) {
+    if (!(zones_[i].ua_own_w_per_k > 0.0f))
+      continue;
+    UaOwnPersist &e = out[n++];
+    e = UaOwnPersist{};
+    e.node_index = static_cast<uint8_t>(zones_[i].node_index);
+    e.zone_index = static_cast<uint8_t>(zones_[i].zone_index);
+    e.own_w_per_k = zones_[i].ua_own_w_per_k;
+  }
+  return n;
+}
+
+void HouseModel::import_ua_learning(const UaLearnPersist *rooms, size_t room_count, const UaOwnPersist *own,
+                                    size_t own_count) {
+  for (size_t k = 0; k < room_count && rooms != nullptr; k++) {
+    const UaLearnPersist &e = rooms[k];
+    if (!std::isfinite(e.trend_w_per_k) || !(e.trend_w_per_k > 0.0f) || e.trend_w_per_k > 2000.0f)
+      continue;
+    for (size_t i = 0; i < room_count_ && i < MAX_HOUSE_ROOMS; i++) {
+      if (!same_text_(rooms_[i].room_id, e.room_id))
+        continue;
+      ua_trend_[i] = e.trend_w_per_k;
+      ua_cv_[i] = std::isfinite(e.cv) && e.cv > 0.0f && e.cv < 5.0f ? e.cv : 0.0f;
+      break;
+    }
+  }
+  for (size_t k = 0; k < own_count && own != nullptr; k++) {
+    const UaOwnPersist &e = own[k];
+    if (!std::isfinite(e.own_w_per_k) || !(e.own_w_per_k > 0.0f) || e.own_w_per_k > 2000.0f)
+      continue;
+    const size_t bi = find_binding_index_(e.node_index, e.zone_index);
+    if (bi < zone_count_)
+      zones_[bi].ua_own_w_per_k = e.own_w_per_k;
+  }
+  refresh_all_room_physics_aggregates();
 }
 
 void HouseModel::import_ua_day(const UaDayPersist *in, size_t count) {
