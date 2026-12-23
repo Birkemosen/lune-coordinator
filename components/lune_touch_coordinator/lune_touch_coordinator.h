@@ -883,6 +883,7 @@ class LuneTouchCoordinator : public esphome::Component {
 
  protected:
   bool load_registry_();
+  bool load_registry_stored_();
   void save_registry_();
   void load_ledger_();
   void save_ledger_();

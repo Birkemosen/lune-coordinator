@@ -2,6 +2,11 @@
 
 ## Unreleased (for v1.0.0)
 
+### Touch boots with its rooms again, and a registry it cannot read is never overwritten
+- 23 Dec 2026: the previous release added two runtime-only fields to the zone record that is stored raw in NVS. The record grew from 356 to 360 bytes, the stored registry no longer matched, and Touch booted with no rooms and no zones; with no rooms it stopped writing the house temperature to Asgard. The fields now live in the runtime state (`ZoneLiveState`), so the stored layout is again the one of e1a46e8 (v15, 14500 bytes) and a rollback stays possible. Touch's own learned shares still come from NVS `weather/ua_learn`.
+- A host test and `static_assert`s pin the stored sizes and offsets (`PersistedState`, `ZoneBinding`, `LogicalRoom`, `PairedNode`, and the `ua_learn` blob); a layout change without a version and a migration no longer compiles.
+- A stored registry that the firmware rejects is logged (`Stored Touch registry was REJECTED`), raises the problem `connectivity.registry` («Touch kan ikke læse det gemte rumregister») and is kept: Touch does not save an empty registry over it until the next boot reads it.
+
 ### Preload only above target when the floor must be ready; a V6 motor fault leaves the room out
 - A room more than its comfort band above its target is no longer preloaded when it would stay inside its band over the horizon without it (23 Dec 2026: Stue Repo at 24.3 °C against 23.0 got «+1.5 °C»). It is still preloaded above target when it would otherwise leave the band, so the floor is warm and ready before a quick load.
 - Touch reads each V6 loop's motor fault (`GET /api/v1/zones/{n}` → `motor.fault`, one loop per node every 30 s, forgotten after 15 min unread). A room with a faulted loop (or sync-group member) gets no preload, slab charge or Odin lift, does not count as the coldest or driving room, and does not trigger the close margin. `GET /forecast` → `decisions[].motor_fault`; the log says when a fault appears or is cleared.
