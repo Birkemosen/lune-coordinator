@@ -6262,6 +6262,32 @@ bool LuneTouchCoordinator::renew_authority_lease_() {
   }
   const auto strategy = model_.strategy_snapshot();
   degraded = !strategy.has_physical_temperature;
+  // No usable house temperature (no rooms, a rejected registry, every room stale) for this long: Touch
+  // cannot feed Asgard's virtual thermostat, whose input would stay frozen while Touch kept the lease.
+  // It stops renewing, so V6-A's fallback publishes its own real temperature after the lease and guard.
+  static constexpr uint32_t NO_TEMPERATURE_RELEASE_MS = 10UL * 60UL * 1000UL;
+  static uint32_t no_temperature_since_ms = 0;
+  bool release_lease = false;
+  {
+    const uint32_t now = esphome::millis();
+    if (!degraded) {
+      no_temperature_since_ms = 0;
+    } else {
+      if (no_temperature_since_ms == 0)
+        no_temperature_since_ms = now == 0 ? 1 : now;
+      release_lease = now - no_temperature_since_ms >= NO_TEMPERATURE_RELEASE_MS;
+    }
+  }
+  if (release_lease) {
+    authority_last_renew_ms_ = esphome::millis();
+    authority_expires_at_ms_ = 0;
+    std::strncpy(authority_state_, "no_publisher", sizeof(authority_state_) - 1);
+    std::strncpy(authority_reason_, "no usable house temperature; lease released for V6 fallback",
+                 sizeof(authority_reason_) - 1);
+    give_state_lock_();
+    log_event_("warn", "authority", "no usable house temperature for 10 min; lease released for V6 fallback");
+    return false;
+  }
   char control_mode[16]{};
   std::strncpy(control_mode, v6_control_mode_, sizeof(control_mode) - 1);
   give_state_lock_();
