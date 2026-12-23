@@ -2,6 +2,12 @@
 
 ## Unreleased (for v1.0.0)
 
+### Weather preload of Odin's band is judged every 30 minutes, and separate lift windows stay separate
+- A lag lift (Stue group, 10–17, 0.8 K) and a weather preload (only Toilet, 6 m², +0.3 K, wind in about 17 h) were merged into one 19 h window at 0.8 K (23 Dec 2026). Windows that are apart are now written apart: the hours between them are not lifted and each keeps its own size; overlapping windows still become one with the larger lift (`Lift::per_hour`, runtime only: the stored owner state is unchanged).
+- The preload of Odin's band is a rolling judgement every 30 minutes: each preloading room's planner forecast (no lift, current temperature, forecast weather) is looked at for at most 6 hours. Only a room that would leave its comfort band in that time asks for a lift, a thermal lead before it does, sized by what it lacks (at most the planned preload offset and the maximum lift). Inside its band, or without a fresh forecast, it asks for nothing and is judged again in 30 minutes. The lift is held until two judgements in a row stay inside the band or the weather peak has passed. V6 still raises the room setpoints by its own planner.
+- Rooms that together are under 15 % of the floor area (`room_area_share`) do not raise Odin's band; the floor part of a preload is the area share.
+- A slab charge is judged on the same 6 hours: an episode starting later is left until it comes within reach, and its window is cut at 6 hours.
+
 ### A few cold rooms on saturated loops lift Odin's band by their floor area share
 - A cold-room call whose loops are fully open lifted the whole house band by the full 1.5 K, also for a few rooms (23 Dec 2026: Stue and Stue Repo, 2 of 12 zones, band +1.5 °C for 09–16, about 35 kWh of Odin's plan heating the house 0.9 °C above target). The lift is now the room's share of the house plus at most 0.5 K for warmer water, and the band's floor moves by that share. The share is the room's floor area share of the house (all its loops, 49 of 265 m² = 0.185 for Stue), not its 72 h heat share, which was 0.665 because its valves were open while others were shut; with no known area the full lift is kept. 23 Dec gives about 0.8 K. A house where many rooms are cold still gets the full lift. A forecast-based lift of a loop that is not saturated and warm-ups started by hand are unchanged; `demand.forecast.share` shows the share used.
 
