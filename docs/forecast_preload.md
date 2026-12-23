@@ -104,3 +104,7 @@ reasoning: [`house_balancing_and_weather.md`](house_balancing_and_weather.md)
 ```bash
 make test-forecast   # or: make test from the repo root
 ```
+
+## Preload of Odin's band: rolling 6 h judgement
+
+V6 setpoint preload follows the planner above. The lift of Odin's comfort band (house_balancing_and_weather.md §7) does not: every 30 minutes Touch takes each preloading room's planner forecast (current temperature, forecast weather, no lift) for at most 6 hours. A room that would go below target − comfort band in that time asks for a lift, starting a thermal lead (`active_thermal_lead_h`) before the first such hour and ending an hour after the last, sized by what it lacks (at most the planned offset and the maximum lift). A room inside its band, or without a fresh forecast, asks for nothing. Rooms that together are under 15 % of the floor area do not raise Odin's band. The lift is held until the forecast has stayed inside the band for two judgements in a row, or the peak has passed. A slab charge is judged on the same 6 hours.

@@ -57,6 +57,12 @@ struct Lift {
   /// Wall-clock hours inside the window left as they are (bit h = hour h): the
   /// dearest ones, so Odin is not asked to heat then (skip_dearest).
   uint32_t skip_mask = 0;
+  /// Runtime only (never stored in the owner state): when windows of different size
+  /// were merged, the lift and its floor part per wall-clock hour in tenths of °C; 0 =
+  /// the hour is not lifted (a gap between the windows). Unused when `per_hour` is false.
+  bool per_hour = false;
+  uint8_t hour_lift_dc[24]{};
+  uint8_t hour_floor_dc[24]{};
   bool active() const { return hours > 0 && lift_c > 0.0f; }
 };
 
@@ -219,7 +225,24 @@ inline bool hour_in_lift(const Lift &lift, uint8_t hour) {
   if (!lift.active() || ((lift.skip_mask >> (hour % 24)) & 1U) != 0)
     return false;
   const uint8_t rel = static_cast<uint8_t>((hour + 24 - lift.start_hour) % 24);
-  return rel < lift.hours;
+  if (rel >= lift.hours)
+    return false;
+  return !lift.per_hour || lift.hour_lift_dc[hour % 24] > 0;
+}
+
+/// The band shift of one wall-clock hour (0 outside the lift) and the part of it that
+/// moves the band's floor.
+inline float lift_at(const Lift &lift, uint8_t hour) {
+  if (!hour_in_lift(lift, hour))
+    return 0.0f;
+  return lift.per_hour ? lift.hour_lift_dc[hour % 24] / 10.0f : lift.lift_c;
+}
+inline float floor_at(const Lift &lift, uint8_t hour) {
+  if (!hour_in_lift(lift, hour))
+    return 0.0f;
+  if (lift.per_hour)
+    return lift.hour_floor_dc[hour % 24] / 10.0f;
+  return lift.lift_c * std::clamp(lift.floor_share, 0.0f, 1.0f);
 }
 
 /// Wall-clock hours a lift covers (bit h = hour h), skipped hours excluded.
@@ -247,14 +270,15 @@ struct LiftSources {
 /// hours and its floor (the setpoint) by `floor_share` of that. Expanded per hour and
 /// re-compacted, so it always has a block at h=0.
 inline Profile apply_lift(const Profile &user, const Lift &lift) {
-  const float floor_c = lift.lift_c * std::clamp(lift.floor_share, 0.0f, 1.0f);
   Block hourly[24];
   for (uint8_t h = 0; h < 24; h++) {
     hourly[h] = block_at(user, h);
     hourly[h].h = h;
     if (hour_in_lift(lift, h)) {
+      const float lift_c = lift_at(lift, h);
+      const float floor_c = floor_at(lift, h);
       hourly[h].sp = std::round((hourly[h].sp + floor_c) * 10.0f) / 10.0f;
-      hourly[h].max = std::round((hourly[h].max + lift.lift_c - floor_c) * 10.0f) / 10.0f;
+      hourly[h].max = std::round((hourly[h].max + lift_c - floor_c) * 10.0f) / 10.0f;
     }
   }
   Profile out{};
@@ -383,10 +407,110 @@ inline Lift preload_lift(uint8_t now_hour, float lift_c, int peak_in_h, const Li
   return l;
 }
 
-/// One lift covering both: the union of the windows (relative to now), the larger lift,
-/// and a floor share that moves the floor by the larger of the two floors (lift × share):
-/// a preload that opens only the top by 1.5 K and a call that moves the floor 1.3 K give a
-/// 1.5 K lift whose floor moves 1.3 K, not 1.5 K.
+// ---------------------------------------------------------------------------
+// Weather preload as a rolling judgement (23 Dec 2026)
+// ---------------------------------------------------------------------------
+// Preload is judged every 30 minutes: where will each room be in at most PRELOAD_HORIZON_H
+// hours, from the temperature it has now, under the forecast weather and the plan without a
+// lift (RoomOutlook.expected)? Only a room that would leave its comfort band in that time
+// calls for a lift of Odin's band, starting a thermal lead before it does, so a floor is warm
+// when a sudden wind starts. A room inside its band asks for nothing and is judged again in
+// 30 minutes. Without a fresh forecast a room asks for nothing. A preload by rooms that are
+// under PRELOAD_MIN_AREA_SHARE of the house's floor area together does not raise Odin's band
+// (V6 still raises their setpoints). The lift is held until the forecast has stayed inside
+// the band for two judgements in a row, or the weather peak has passed.
+inline float floor_share_for(float lagging_share);
+static constexpr int PRELOAD_HORIZON_H = 6;
+static constexpr float PRELOAD_MIN_AREA_SHARE = 0.15f;
+static constexpr uint32_t PRELOAD_JUDGE_MS = 30UL * 60UL * 1000UL;
+static constexpr int PRELOAD_QUIET_RELEASE = 2;
+
+struct PreloadNeed {
+  bool needed = false;
+  float lift_c = 0.0f;
+  int start_in_h = 0;
+  int end_in_h = 0;
+};
+
+/// One room: `expected[k]` is its temperature at the end of hour k from now (NAN unknown),
+/// `lead_h` the room's thermal lead (active_thermal_lead_h), `peak_in_h` the weather peak and
+/// `planned_offset_c` the setpoint offset V6 plans for the room. Needed when the forecast
+/// goes below target − band within the horizon.
+inline PreloadNeed judge_preload_room(const float *expected, int n, float target_c, float band_c, int lead_h,
+                                      int peak_in_h, float planned_offset_c, const LiftParams &p) {
+  PreloadNeed r{};
+  if (expected == nullptr || n <= 0 || !std::isfinite(target_c) || peak_in_h < 0)
+    return r;
+  const int horizon = std::min(n, PRELOAD_HORIZON_H);
+  const float floor_c = target_c - band_c;
+  int first = -1, last = -1;
+  float lowest = INFINITY;
+  for (int k = 0; k < horizon; k++) {
+    if (!std::isfinite(expected[k]))
+      return PreloadNeed{};   // a forecast with a hole is no forecast
+    if (expected[k] < floor_c) {
+      if (first < 0)
+        first = k;
+      last = k;
+      lowest = std::min(lowest, expected[k]);
+    }
+  }
+  if (first < 0)
+    return r;
+  const float lack = floor_c - lowest;
+  const float size = std::min(lack, std::max(planned_offset_c, p.min_lift_c));
+  if (!(size >= p.min_lift_c * 0.999f))
+    return r;
+  r.needed = true;
+  r.lift_c = std::min(size, p.max_lift_c);
+  r.start_in_h = std::max(0, first - std::max(0, lead_h));
+  r.end_in_h = std::max(last + 2, r.start_in_h + PRELOAD_MIN_H);
+  return r;
+}
+
+/// The preload lift as judged every PRELOAD_JUDGE_MS and held in between.
+struct RollingPreload {
+  Lift lift{};
+  int quiet = 0;
+  bool judged = false;
+  uint32_t judged_ms = 0;
+  bool due(uint32_t now_ms) const { return !judged || now_ms - judged_ms >= PRELOAD_JUDGE_MS; }
+  /// `need` is the union over the rooms that call for a lift (window from the earliest start
+  /// to the latest end, the largest size) and `area_share` their floor area share of the
+  /// house; `planned` is whether any room still plans a preload (the peak has not passed).
+  void judge(uint8_t now_hour, uint32_t now_ms, const PreloadNeed &need, float area_share, bool planned,
+             const LiftParams &p) {
+    judged = true;
+    judged_ms = now_ms;
+    const bool asks = need.needed && std::isfinite(area_share) && area_share >= PRELOAD_MIN_AREA_SHARE;
+    if (asks) {
+      quiet = 0;
+      lift = make_lift(now_hour, need.start_in_h, need.end_in_h, need.lift_c, p);
+      if (lift.active())
+        lift.floor_share = floor_share_for(area_share);
+      return;
+    }
+    if (!planned || !lift.active() || ++quiet >= PRELOAD_QUIET_RELEASE) {
+      lift = Lift{};
+      quiet = 0;
+      return;
+    }
+    // Held: the same size and floor part from now, for the minimum window.
+    Lift held = make_lift(now_hour, 0, PRELOAD_MIN_H, lift.lift_c, p);
+    if (held.active())
+      held.floor_share = lift.floor_share;
+    lift = held;
+  }
+};
+
+/// One lift covering both. Windows that overlap or touch become one window; windows
+/// that are apart stay apart: the hours between them are not lifted, and each keeps its
+/// own size (23 Dec 2026: a 0.8 K lag lift at 10–17 and a 0.3 K preload at 01–05 were one
+/// 19 h window at 0.8 K, heating the house through the afternoon and evening for a wind
+/// at night). Where they overlap the larger lift and the larger floor part win: a preload
+/// that opens only the top by 1.5 K and a call that moves the floor 1.3 K give a 1.5 K lift
+/// whose floor moves 1.3 K, not 1.5 K. The result carries a per-hour table (Lift::per_hour)
+/// and a window from the first start to the last end.
 inline Lift merge_lifts(uint8_t now_hour, const Lift &a, const Lift &b, const LiftParams &p) {
   if (!a.active())
     return b;
@@ -396,10 +520,26 @@ inline Lift merge_lifts(uint8_t now_hour, const Lift &a, const Lift &b, const Li
   const int sb = static_cast<int>((b.start_hour + 24 - now_hour) % 24);
   Lift l = make_lift(now_hour, std::min(sa, sb), std::max(sa + a.hours, sb + b.hours),
                      std::max(a.lift_c, b.lift_c), p);
-  if (l.active()) {
-    const float floor_c = std::max(a.lift_c * a.floor_share, b.lift_c * b.floor_share);
-    l.floor_share = l.lift_c > 0.0f ? std::clamp(floor_c / l.lift_c, 0.0f, 1.0f) : 1.0f;
+  if (!l.active())
+    return l;
+  l.per_hour = true;
+  float top_c = 0.0f, top_floor_c = 0.0f;
+  for (uint8_t h = 0; h < 24; h++) {
+    const float c = std::max(lift_at(a, h), lift_at(b, h));
+    const float f = std::min(c, std::max(floor_at(a, h), floor_at(b, h)));
+    const int dc = static_cast<int>(std::lround(std::min(c, p.max_lift_c) * 10.0f));
+    l.hour_lift_dc[h] = static_cast<uint8_t>(std::clamp(dc, 0, 255));
+    l.hour_floor_dc[h] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(f * 10.0f)), 0, dc));
+    // The window's hours that fall inside its span only.
+    const uint8_t rel = static_cast<uint8_t>((h + 24 - l.start_hour) % 24);
+    if (rel < l.hours && l.hour_lift_dc[h] > 0 && c >= top_c) {
+      top_c = c;
+      top_floor_c = f;
+    }
   }
+  l.lift_c = std::round(std::min(top_c, p.max_lift_c) * 10.0f) / 10.0f;
+  l.floor_share = top_c > 0.0f ? std::clamp(top_floor_c / top_c, 0.0f, 1.0f) : 1.0f;
+  l.skip_mask = 0;
   return l;
 }
 
@@ -485,13 +625,35 @@ inline float share_lift_c(float house_c, float band_floor_c, float shortfall_c, 
 /// A loop V6 has held fully open for half an hour takes no more water: the room's forecast,
 /// which shares the house's heat out to the open loops, then promises more than reaches
 /// it, and only a warmer flow helps. A lagging room on such a loop lifts by its own
-/// deficit (cold_call_lift_c / the held demand), not by forecast × share (night to 28 Nov
+/// deficit, bounded by their share (saturated_share_lift_c), not by forecast × share (night to 28 Nov
 /// 2026: Stue at 100 % from 20 to 07, forecast lack 0, lift 0.3 K; Stue 21.4 → 20.3 while
 /// the flow stayed at 29–34 °C of Asgard's 37).
 static constexpr float SATURATED_OPENING = 0.95f;
 static constexpr uint32_t SATURATED_MIN_S = 1800;
 inline bool loop_saturated(float opening_ratio, uint32_t saturated_s) {
   return opening_ratio >= SATURATED_OPENING && saturated_s >= SATURATED_MIN_S;
+}
+
+/// A saturated loop takes no more flow, only warmer water, so a few cold rooms on such
+/// loops still justify some lift beyond their share, but a bounded one: the share lift
+/// (share_lift_c on the deficit less the band) plus at most SATURATED_WARMER_C for the
+/// warmer water, never more than the full cold-call lift. 23 Dec 2026: Stue and Stue Repo
+/// (2 of 12 zones, 1.7 K shortfall, loops at 100 %) moved the whole house band 1.5 K and
+/// Odin planned about 35 kWh to heat the house 0.9 K above target; this gives 0.8 K. A house
+/// where many rooms are cold (share about 0.6 and up) still gets the full lift.
+static constexpr float SATURATED_WARMER_C = 0.5f;
+inline float saturated_share_lift_c(float house_c, float band_floor_c, float deficit_c, float band_c, float share,
+                                    const LiftParams &p) {
+  const float full = cold_call_lift_c(house_c, band_floor_c, deficit_c, band_c, p);
+  if (!std::isfinite(deficit_c) || !std::isfinite(share) || !(share > 0.0f))
+    return full;
+  const float shortfall = std::max(0.0f, deficit_c - band_c);
+  const float s = std::min(share, 1.0f);
+  const float bonus = std::min(SATURATED_WARMER_C, (1.0f - s) * shortfall);
+  const float share_lift = share_lift_c(house_c, band_floor_c, shortfall, s, p);
+  if (!std::isfinite(share_lift))
+    return full;
+  return std::clamp(std::min(full, share_lift + bonus), p.min_lift_c, p.max_lift_c);
 }
 
 /// When a cold-room call that is not urgent starts: the hour s in 0..max_defer_h whose
@@ -656,8 +818,14 @@ inline void skip_dearest(Lift &l, uint8_t now_hour, const float *price_rel, size
   for (size_t k = start; k < start + l.hours; k++)
     if (!std::isfinite(price_rel[k]))
       return;
-  auto skipped = [&](size_t k) { return ((l.skip_mask >> ((now_hour + k) % 24U)) & 1U) != 0; };
-  for (size_t left = l.hours / 3U; left > 0; left--) {
+  // A gap between merged windows is not lifted: it is neither skipped nor a cheaper hour to heat.
+  auto off = [&](size_t k) { return !hour_in_lift(l, static_cast<uint8_t>((now_hour + k) % 24U)); };
+  auto skipped = [&](size_t k) { return ((l.skip_mask >> ((now_hour + k) % 24U)) & 1U) != 0 || off(k); };
+  size_t lifted_hours = 0;
+  for (size_t k = start; k < start + l.hours; k++)
+    if (!off(k))
+      lifted_hours++;
+  for (size_t left = lifted_hours / 3U; left > 0; left--) {
     size_t pick = n;
     float best = 0.0f;
     const size_t end = start + l.hours;
@@ -690,8 +858,19 @@ inline bool lift_changed(const Lift &a, const Lift &b, float tol_c = 0.25f) {
     return true;
   if (!a.active())
     return false;
-  return a.start_hour != b.start_hour || a.hours != b.hours || std::fabs(a.lift_c - b.lift_c) > tol_c ||
-         a.skip_mask != b.skip_mask || std::fabs(a.floor_share - b.floor_share) > 0.15f;
+  if (a.skip_mask != b.skip_mask)
+    return true;
+  if (!a.per_hour && !b.per_hour)
+    return a.start_hour != b.start_hour || a.hours != b.hours || std::fabs(a.lift_c - b.lift_c) > tol_c ||
+           std::fabs(a.floor_share - b.floor_share) > 0.15f;
+  for (uint8_t h = 0; h < 24; h++) {
+    if (hour_in_lift(a, h) != hour_in_lift(b, h))
+      return true;
+    if (std::fabs(lift_at(a, h) - lift_at(b, h)) > tol_c ||
+        std::fabs(floor_at(a, h) - floor_at(b, h)) > 0.15f * std::max(a.lift_c, b.lift_c))
+      return true;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------

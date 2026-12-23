@@ -1181,6 +1181,14 @@ float HouseModel::area_sum_included_m2() const {
   return sum;
 }
 
+float HouseModel::room_area_share(const char *room_id) const {
+  const LogicalRoom *r = room_by_id(room_id);
+  const float all = area_sum_included_m2();
+  if (r == nullptr || !r->include_in_house_temperature || !(r->total_area_m2 > 0.0f) || !(all > 0.0f))
+    return NAN;
+  return std::min(1.0f, r->total_area_m2 / all);
+}
+
 bool HouseModel::compute_house_calibration(float *u_base_out, float *u_wall_out,
                                            float *c_struct_out, char *reason,
                                            size_t reason_capacity) const {

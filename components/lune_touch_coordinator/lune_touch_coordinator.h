@@ -1262,6 +1262,8 @@ class LuneTouchCoordinator : public esphome::Component {
   OdinControlState odin_control_{};
   GenericLeverState generic_levers_{};
   lune_touch_odin::OwnerState odin_owner_{};
+  /// Weather preload of Odin's band, judged every 30 min (odin_comfort.h RollingPreload).
+  lune_touch_odin::RollingPreload rolling_preload_{};
   /// Odin 2.0: link health, physics and comfort-schedule lift (odin task).
   void run_odin_control_();
   bool odin_in_control_() const;

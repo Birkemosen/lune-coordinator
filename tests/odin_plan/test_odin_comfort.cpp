@@ -203,6 +203,107 @@ int main() {
     assert(fast.skip_mask == 0);
     // Deferring (defer_before): a window that starts in the day's dearest hours leaves
     // them to cheaper lifted hours after, up to a third of the window, never past the need.
+    // Saturated loops with a few cold rooms (23 Dec 2026): Stue + Stue Repo, 2 of 12 zones,
+    // 2.2 K behind in a house at 21.4 under its floor 22.0: share lift 0.28 (min 0.3) + 0.5 K for
+    // warmer water, 0.8 K instead of the full 1.5 K; many cold rooms still get the full lift.
+    {
+      const float l = saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 2.0f / 12.0f, p);
+      assert(std::fabs(l - 0.8f) < 0.03f);
+      assert(l < p.max_lift_c - 0.5f);
+      assert(std::fabs(saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 0.7f, p) - p.max_lift_c) < 1e-3f);
+      assert(std::fabs(saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 1.0f, p) - p.max_lift_c) < 1e-3f);
+      // The share used is the floor area share (49 of 265 m2 = 0.185), not the 72 h heat share
+      // (0.665, valves open while others were shut): 0.8 K against the full 1.5 K.
+      const float by_area = saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 49.0f / 265.0f, p);
+      const float by_heat = saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 0.665f, p);
+      assert(std::fabs(by_area - 0.8f) < 0.03f);
+      assert(std::fabs(by_heat - p.max_lift_c) < 1e-3f);
+      assert(floor_share_for(49.0f / 265.0f) < 0.4f && floor_share_for(0.665f) == 1.0f);
+      // Never above the full cold-call lift; unknown share: the full lift as before.
+      assert(saturated_share_lift_c(21.4f, 22.0f, 0.8f, 0.5f, 0.1f, p) <= cold_call_lift_c(21.4f, 22.0f, 0.8f, 0.5f, p) + 1e-4f);
+      assert(std::fabs(saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, NAN, p) - p.max_lift_c) < 1e-3f);
+      // 28 Nov 2026 Soveværelse: 1.1 K behind, saturated (share 1/12) in a house 0.2 above its
+      // floor: still lifted well above the minimum (0.2 + 0.05 + 0.5), not left waiting.
+      const float sov = saturated_share_lift_c(21.7f, 21.5f, 1.1f, 0.5f, 1.0f / 12.0f, p);
+      assert(sov >= 0.7f && sov <= cold_call_lift_c(21.7f, 21.5f, 1.1f, 0.5f, p));
+      // 28 Nov Stue Repo group 1.75 K behind, house 0.23 above its floor, share 0.3: more than
+      // the share alone, less than the full 1.48 K.
+      const float grp = saturated_share_lift_c(21.84f, 21.61f, 1.75f, 0.5f, 0.3f, p);
+      assert(grp > share_lift_c(21.84f, 21.61f, 1.25f, 0.3f, p) && grp < 1.48f);
+    }
+    // Separate windows stay separate (23 Dec 2026): a 0.8 K lag lift 10-17 and a 0.3 K
+    // preload 01-05 are two blocks, not one 19 h window at 0.8 K.
+    {
+      Lift lag = make_lift(10, 0, 7, 0.8f, p);
+      lag.floor_share = 0.33f;
+      Lift pre = make_lift(10, 15, 19, 0.3f, p);
+      pre.floor_share = 1.0f;
+      const Lift m = merge_lifts(10, lag, pre, p);
+      assert(m.active() && m.per_hour);
+      for (uint8_t h = 10; h < 17; h++) assert(std::fabs(lift_at(m, h) - 0.8f) < 1e-3f);
+      for (uint8_t h = 17; h < 24; h++) assert(!hour_in_lift(m, h));   // the gap: not lifted
+      for (uint8_t h = 0; h < 1; h++) assert(!hour_in_lift(m, h));
+      for (uint8_t h = 1; h < 5; h++) assert(std::fabs(lift_at(m, h) - 0.3f) < 1e-3f);
+      for (uint8_t h = 5; h < 10; h++) assert(!hour_in_lift(m, h));
+      assert(std::fabs(floor_at(m, 12) - 0.8f * 0.33f) < 0.06f);
+      assert(std::fabs(floor_at(m, 2) - 0.3f) < 0.06f);
+      // Written to Odin: the profile has the lift in 10-16 and 01-04 only.
+      Profile user{};
+      user.count = 1;
+      user.blocks[0].sp = 22.0f; user.blocks[0].min = -0.5f; user.blocks[0].max = 0.5f;
+      const Profile out = apply_lift(user, m);
+      assert(std::fabs(block_at(out, 12).sp - 22.3f) < 0.06f && std::fabs(block_at(out, 2).sp - 22.3f) < 0.06f);
+      assert(std::fabs(block_at(out, 12).max - (0.5f + 0.8f - 0.26f)) < 0.07f);
+      assert(std::fabs(block_at(out, 20).sp - 22.0f) < 1e-3f && std::fabs(block_at(out, 7).max - 0.5f) < 1e-3f);
+      // A gap hour is no cheaper hour to heat in, and not skipped.
+      Lift w = m;
+      float price[24];
+      for (float &x : price) x = 1.0f;
+      price[2] = 0.1f;
+      skip_dearest(w, 10, price, 24);
+      assert(!hour_in_lift(w, 20));
+      assert(lift_changed(m, lag, 0.25f));
+      // Overlapping or touching windows still become one: the larger lift wins in the overlap.
+      const Lift o = merge_lifts(10, make_lift(10, 0, 5, 0.8f, p), make_lift(10, 3, 8, 0.3f, p), p);
+      assert(std::fabs(lift_at(o, 11) - 0.8f) < 1e-3f && std::fabs(lift_at(o, 17) - 0.3f) < 1e-3f);
+    }
+    // Rolling preload: a room inside its band in the next 6 h asks for nothing, one that
+    // leaves it asks a thermal lead ahead, a hole in the forecast asks for nothing.
+    {
+      float in_band[24], out_band[24];
+      for (int k = 0; k < 24; k++) in_band[k] = out_band[k] = 22.6f;
+      for (int k = 4; k < 24; k++) out_band[k] = 22.0f - 0.2f * (k - 3);   // below 22.5 − 0.5 from k=4
+      assert(!judge_preload_room(in_band, 24, 23.0f, 0.5f, 4, 17, 0.3f, p).needed);
+      // After 6 h the room leaves its band: not judged yet (at most 6 h ahead).
+      float late[24];
+      for (int k = 0; k < 24; k++) late[k] = k < 6 ? 22.6f : 20.0f;
+      assert(!judge_preload_room(late, 24, 23.0f, 0.5f, 4, 17, 0.3f, p).needed);
+      const PreloadNeed n = judge_preload_room(out_band, 24, 23.0f, 0.5f, 4, 5, 0.6f, p);
+      assert(n.needed && n.start_in_h == 0 && n.end_in_h >= 3 && n.lift_c >= p.min_lift_c && n.lift_c <= 0.6f + 1e-4f);
+      float hole[24];
+      std::copy(out_band, out_band + 24, hole);
+      hole[2] = NAN;
+      assert(!judge_preload_room(hole, 24, 23.0f, 0.5f, 4, 5, 0.6f, p).needed);
+      assert(!judge_preload_room(nullptr, 0, 23.0f, 0.5f, 4, 5, 0.6f, p).needed);
+      // Toilet, 6 of 265 m2 (23 Dec): under 15 % of the floor area, no lift of Odin's band.
+      RollingPreload r{};
+      assert(r.due(0));
+      r.judge(10, 0, n, 6.0f / 265.0f, true, p);
+      assert(!r.lift.active() && !r.due(1000) && r.due(PRELOAD_JUDGE_MS));
+      // A third of the house: the lift, floor part from its share, held until two quiet judgements.
+      r.judge(10, PRELOAD_JUDGE_MS, n, 0.33f, true, p);
+      assert(r.lift.active() && r.lift.floor_share < 1.0f);
+      const float held_c = r.lift.lift_c;
+      const PreloadNeed none{};
+      r.judge(10, 2 * PRELOAD_JUDGE_MS, none, 0.0f, true, p);
+      assert(r.lift.active() && std::fabs(r.lift.lift_c - held_c) < 1e-4f);   // one quiet judgement: held
+      r.judge(10, 3 * PRELOAD_JUDGE_MS, none, 0.0f, true, p);
+      assert(!r.lift.active());                                               // two: released
+      r.judge(10, 4 * PRELOAD_JUDGE_MS, n, 0.33f, true, p);
+      assert(r.lift.active());
+      r.judge(10, 5 * PRELOAD_JUDGE_MS, none, 0.0f, false, p);                // the peak has passed
+      assert(!r.lift.active());
+    }
     float eve[24];
     for (int k = 0; k < 24; k++) eve[k] = 0.30f;
     eve[0] = 0.43f; eve[1] = 0.39f;   // 20:00 and 21:00 dearest, now = 20

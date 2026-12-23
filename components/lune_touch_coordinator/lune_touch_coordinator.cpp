@@ -3866,6 +3866,8 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   int pre_peak_in_h = -1;
   int pre_start_in_h = -1;
   float pre_share = NAN;
+  lune_touch_odin::Lift pre_rolling{};   // the weather preload as judged (30 min), see below
+  float cold_area_share = NAN;   // the coldest room's floor area share of the house
   float coldest = NAN, house_c = NAN, band_floor_c = NAN, house_target_c = NAN;
   int charge_rooms = 0, all_rooms = 0;
   // Warm-ups the user started (room sheet or HA): each room's deficit and floor lag.
@@ -3947,6 +3949,7 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
       return d.any_fresh && lune_touch_odin::loop_saturated(d.opening_ratio, d.saturated_s);
     };
     cold_saturated = saturated(coldest_room_id_);
+    cold_area_share = model_.room_area_share(coldest_room_id_);
     for (size_t i = 0; i < model_.zone_count() && coldest_room_id_[0] != '\0'; i++) {
       const auto *z = model_.zone(i);
       const auto *h = model_.zone_history(i);
@@ -3973,7 +3976,9 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     // Slab charge: sum the shortfall of each room once (a room may span zones).
     for (size_t i = 0; i < forecast_decision_count_; i++) {
       const auto &d = forecast_decisions_[i];
-      if (!d.charge_episode || d.charge_end_in_h <= 0)
+      // A charge is judged only for the next hours (PRELOAD_HORIZON_H): one that starts later
+      // is judged again when it comes within reach, and a window is cut at the horizon.
+      if (!d.charge_episode || d.charge_end_in_h <= 0 || d.charge_start_in_h >= lune_touch_odin::PRELOAD_HORIZON_H)
         continue;
       bool seen = false;
       for (size_t j = 0; j < i && !seen; j++)
@@ -3984,7 +3989,7 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
         charge_rooms++;
       }
       start = std::min<int>(start, d.charge_start_in_h);
-      end = std::max<int>(end, d.charge_end_in_h);
+      end = std::max<int>(end, std::min<int>(d.charge_end_in_h, lune_touch_odin::PRELOAD_HORIZON_H));
       if (d.charge_episode_in_h >= 0)
         charge_need_in_h = charge_need_in_h < 0 ? d.charge_episode_in_h : std::min<int>(charge_need_in_h, d.charge_episode_in_h);
     }
@@ -3997,6 +4002,46 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     }
     // Weather preload: rooms V6 raises ahead of wind or cold (a charge covers its own room).
     weather_preload_(nullptr, &pre_peak_in_h, &pre_share, &pre_lift_c, &pre_start_in_h);
+    // The preload of Odin's band is a rolling judgement every 30 min: where will each room be
+    // in at most 6 h under the forecast weather (its planner forecast, no lift)? Only a room
+    // that would leave its comfort band then asks for a lift, a thermal lead ahead. A room
+    // without a fresh forecast asks for nothing. Rooms under 15 % of the floor area together do
+    // not raise the band (V6 still raises their setpoints).
+    const uint32_t pre_now_ms = esphome::millis();
+    if (rolling_preload_.due(pre_now_ms)) {
+      lune_touch_odin::PreloadNeed need{};
+      float area = 0.0f;
+      bool first_need = true;
+      for (size_t i = 0; i < forecast_decision_count_; i++) {
+        const auto &d = forecast_decisions_[i];
+        bool seen = false;
+        for (size_t j = 0; j < i && !seen; j++)
+          seen = std::strcmp(forecast_decisions_[j].room_id, d.room_id) == 0;
+        const bool plans = !d.solar_holdoff && !d.charge_episode && d.peak_in_h >= 0 &&
+                           ((d.active && d.offset_c > 0.01f) ||
+                            (d.planned_offset_c > 0.01f && d.preload_end_h > d.preload_start_h));
+        if (seen || !plans)
+          continue;
+        const RoomOutlook *o = room_outlook_for_(d.room_id, now_ts);
+        if (o == nullptr)
+          continue;
+        const lune_touch_odin::PreloadNeed r = lune_touch_odin::judge_preload_room(
+            o->expected, 24, o->target_c, COMFORT_BAND_C, d.active_thermal_lead_h, d.peak_in_h,
+            std::max(d.planned_offset_c, d.active ? d.offset_c : 0.0f), params);
+        if (!r.needed)
+          continue;
+        need.start_in_h = first_need ? r.start_in_h : std::min(need.start_in_h, r.start_in_h);
+        need.end_in_h = std::max(need.end_in_h, r.end_in_h);
+        need.lift_c = std::max(need.lift_c, r.lift_c);
+        need.needed = true;
+        first_need = false;
+        const float a = model_.room_area_share(d.room_id);
+        if (std::isfinite(a))
+          area += a;
+      }
+      rolling_preload_.judge(static_cast<uint8_t>(now_hour), pre_now_ms, need, area, pre_lift_c > 0.0f, params);
+    }
+    pre_rolling = rolling_preload_.lift;
     give_state_lock_();
   }
   lune_touch_odin::Lift charge{};
@@ -4038,7 +4083,8 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   // behind with its loop fully open got the full 1.4 K for 3 h; Odin planned 7.5 kW and
   // the house took 69 kWh overnight while Laura rose 0.4 °C.)
   // A room whose loop is fully open gets no share of more heat, only a warmer flow: it
-  // lifts by its deficit as without a forecast (loop_saturated).
+  // lifts by its share plus a bounded bonus for warmer water (saturated_share_lift_c), no
+  // longer by the whole deficit (23 Dec 2026: 2 of 12 zones moved the house band 1.5 K).
   const int lag_len = lune_touch_odin::lag_end_in_h(lag_floor_h);
   LiftForecastDiag diag{};
   lune_touch_odin::Lift lag{};
@@ -4048,7 +4094,16 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     diag.has_forecast = has_cold_fc;
     diag.on_odin = has_cold_fc && cold_fc.on_odin;
     diag.saturated = cold_saturated;
-    if (has_cold_fc && !cold_saturated) {
+    float lag_floor_share = 1.0f;
+    if (cold_saturated && std::isfinite(cold_area_share) && cold_area_share > 0.0f) {
+      // A fully open loop gets warmer water, not more flow: the share lift plus a bounded
+      // bonus (odin_comfort.h saturated_share_lift_c), the floor moved by the room's floor
+      // area share of the house, not its 72 h heat share (that was 0.665 for Stue, 0.185 by
+      // area, because its valves were open while others were shut). Unknown area: full lift.
+      c = lune_touch_odin::saturated_share_lift_c(house_c, band_floor_c, coldest, COMFORT_BAND_C, cold_area_share, params);
+      lag_floor_share = lune_touch_odin::floor_share_for(cold_area_share);
+      diag.share = cold_area_share;
+    } else if (has_cold_fc && !cold_saturated) {
       const float lack = lune_touch_odin::forecast_shortfall_c(cold_fc.expected, 24, lag_len + lune_touch_odin::COLD_DEFER_MAX_H,
                                                               cold_fc.target_c, COMFORT_BAND_C);
       const float s = lune_touch_odin::share_lift_c(house_c, band_floor_c, lack, cold_fc.share, params);
@@ -4067,7 +4122,7 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     const int s0 = urgent ? 0 : lune_touch_odin::cold_call_start_in_h(price_rel, 24, len);
     lag = lune_touch_odin::make_lift(now_hour, s0, s0 + len, c, params);
     if (lag.active())
-      lag.floor_share = 1.0f;
+      lag.floor_share = lag_floor_share;
   } else if (held > 0.0f) {
     // A lagging room the forecast already sees back in its band needs no lift.
     const float lack = has_lag_fc && !lag_saturated ? lune_touch_odin::forecast_shortfall_c(lag_fc.expected, 24, lag_len,
@@ -4101,11 +4156,7 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   // starts charging (a lead before its wind, so Odin can heat gently and in cheap hours
   // ahead) through the peak, by the largest planned room offset, its floor by the share
   // of the house that preloads.
-  lune_touch_odin::Lift pre{};
-  if (pre_lift_c > 0.0f)
-    pre = lune_touch_odin::preload_lift(now_hour, pre_lift_c, pre_peak_in_h, params,
-                                        lune_touch_odin::floor_share_for(pre_share),
-                                        std::max(0, pre_start_in_h));
+  const lune_touch_odin::Lift pre = pre_rolling;
   if (energy_kwh != nullptr)
     *energy_kwh = charge.active() ? energy : 0.0f;
   const lune_touch_odin::Lift out = lune_touch_odin::merge_lifts(
@@ -17325,16 +17376,14 @@ void LuneTouchCoordinator::write_plan_json(char *buffer, size_t capacity) const 
   appendf_(buffer, capacity, off, "],\"lift_applied\":%s,\"lift_c\":[", applied.active() ? "true" : "false");
   for (size_t h = 0; h < H; h++) {
     const uint8_t wall = static_cast<uint8_t>((hour + h) % 24);
-    const float v = clock_ok && lune_touch_odin::hour_in_lift(lift, wall) ? lift.lift_c : 0.0f;
+    const float v = clock_ok ? lune_touch_odin::lift_at(lift, wall) : 0.0f;
     appendf_(buffer, capacity, off, "%s%.1f", h ? "," : "", static_cast<double>(v));
   }
   // The part of the lift that moves the band's floor (the rest raises only its top).
   appendf_(buffer, capacity, off, "],\"lift_floor_c\":[");
   for (size_t h = 0; h < H; h++) {
     const uint8_t wall = static_cast<uint8_t>((hour + h) % 24);
-    const float v = clock_ok && lune_touch_odin::hour_in_lift(lift, wall)
-                        ? std::round(lift.lift_c * std::clamp(lift.floor_share, 0.0f, 1.0f) * 10.0f) / 10.0f
-                        : 0.0f;
+    const float v = clock_ok ? std::round(lune_touch_odin::floor_at(lift, wall) * 10.0f) / 10.0f : 0.0f;
     appendf_(buffer, capacity, off, "%s%.1f", h ? "," : "", static_cast<double>(v));
   }
   // Hours inside the lift's window left unlifted because heating earlier is cheaper.

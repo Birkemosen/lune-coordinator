@@ -399,3 +399,5 @@ reconciliation.
    define them as standalone fallback.
 7. **Notifications** when a room is `insufficient`, a lease is refused, or a charge
    window could not be armed.
+
+**Lift windows (23 Dec 2026).** Lifts from different causes (slab charge, a lagging room, weather preload) that are apart in time stay separate blocks in Odin's schedule, each with its own size; the hours between are not lifted. Odin's schedule repeats every 24 h, so a window written now also appears tomorrow. The weather preload of the band is a rolling 6 h judgement every 30 minutes (docs/forecast_preload.md).
