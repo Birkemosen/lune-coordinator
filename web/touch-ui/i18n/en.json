@@ -1145,6 +1145,8 @@
   "problem.asgard.msg": "Touch has had no contact with Asgard for more than 10 minutes. The house temperature does not reach the heat pump.",
   "problem.odin.title": "Odin is not answering",
   "problem.odin.msg": "Touch has had no contact with Odin for more than 30 minutes. The heating plan is not updated.",
+  "problem.registry.title": "Touch cannot read its stored room registry",
+  "problem.registry.msg": "The stored registry of rooms and loops has a different format than this firmware, so Touch runs without rooms and does not control the heat. The registry is not overwritten; install the firmware that wrote it.",
   "problem.room.title": "{room} is not reaching its temperature",
   "problem.room.msg": "{room} has not reached {target} °C in 24 hours (highest {max} °C).",
   "hist.r48": "48 h",

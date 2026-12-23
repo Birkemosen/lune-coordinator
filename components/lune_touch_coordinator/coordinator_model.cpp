@@ -809,13 +809,13 @@ bool HouseModel::apply_v6_physics_mirror(size_t node_index, size_t zone_index,
         zones_[i].zone_index != zone_index)
       continue;
     ZoneBinding &z = zones_[i];
-    z.ua_scope = ua_scope;
+    live_[i].ua_scope = ua_scope;
     // Recovery without Touch's own value (new version, lost blob): V6's group total split over the loops.
-    if (ua_scope == 2 && !(z.ua_own_w_per_k > 0.0f) && std::isfinite(ua_learned) && ua_learned > 0.0f) {
+    if (ua_scope == 2 && !(live_[i].ua_own_w_per_k > 0.0f) && std::isfinite(ua_learned) && ua_learned > 0.0f) {
       size_t loops[6];
       const size_t gn = group_loops(i, loops);
       if (gn > 1)
-        z.ua_own_w_per_k = ua_learned / static_cast<float>(gn);
+        live_[i].ua_own_w_per_k = ua_learned / static_cast<float>(gn);
     }
     // Conflict: Touch pending local walls edit vs V6 change between polls.
     // When walls_from_v6 is already true and values diverge after a Touch edit
@@ -905,13 +905,13 @@ float HouseModel::own_group_ua_w_per_k(size_t index) const {
   const size_t n = group_loops(index, loops);
   float sum = 0.0f;
   for (size_t k = 0; k < n; k++)
-    sum += zones_[loops[k]].ua_own_w_per_k > 0.0f ? zones_[loops[k]].ua_own_w_per_k : 0.0f;
+    sum += live_[loops[k]].ua_own_w_per_k > 0.0f ? live_[loops[k]].ua_own_w_per_k : 0.0f;
   return sum;
 }
 
 bool HouseModel::zone_needs_group_ua_write(size_t index, float *total_w_per_k) const {
   size_t loops[6];
-  if (group_loops(index, loops) < 2 || zones_[index].ua_scope == 2)
+  if (group_loops(index, loops) < 2 || live_[index].ua_scope == 2)
     return false;
   const float total = own_group_ua_w_per_k(index);
   if (!(total > 0.0f))
@@ -985,11 +985,11 @@ bool HouseModel::refresh_room_physics_aggregates(const char *room_id) {
         e += m.ua_effective_w_per_k > 0.0f ? m.ua_effective_w_per_k
                                            : (m.ua_prior_w_per_k > 0.0f ? m.ua_prior_w_per_k : 0.0f);
       }
-      if (gn > 1 && zones_[i].ua_scope == 2) {
+      if (gn > 1 && live_[i].ua_scope == 2) {
         // V6 says every loop holds the group total: the primary's value is the group's.
         l = zones_[i].ua_learned_w_per_k > 0.0f ? zones_[i].ua_learned_w_per_k : 0.0f;
         e = l > 0.0f ? physics::ua_effective_w_per_k(p, l, zones_[i].ua_confidence, zones_[i].ua_observed_days) : p;
-      } else if (gn > 1 && zones_[i].ua_scope == 0) {
+      } else if (gn > 1 && live_[i].ua_scope == 0) {
         // V6 without ua_scope: its value for a group is ambiguous, use Touch's own.
         l = own_group_ua_w_per_k(i);
         e = l > 0.0f ? physics::ua_effective_w_per_k(p, l, zones_[i].ua_confidence, zones_[i].ua_observed_days) : p;
@@ -1316,13 +1316,13 @@ size_t HouseModel::export_ua_learning(UaLearnPersist *out, size_t capacity) cons
 size_t HouseModel::export_ua_own(UaOwnPersist *out, size_t capacity) const {
   size_t n = 0;
   for (size_t i = 0; i < zone_count_ && out != nullptr && n < capacity; i++) {
-    if (!(zones_[i].ua_own_w_per_k > 0.0f))
+    if (!(live_[i].ua_own_w_per_k > 0.0f))
       continue;
     UaOwnPersist &e = out[n++];
     e = UaOwnPersist{};
     e.node_index = static_cast<uint8_t>(zones_[i].node_index);
     e.zone_index = static_cast<uint8_t>(zones_[i].zone_index);
-    e.own_w_per_k = zones_[i].ua_own_w_per_k;
+    e.own_w_per_k = live_[i].ua_own_w_per_k;
   }
   return n;
 }
@@ -1347,7 +1347,7 @@ void HouseModel::import_ua_learning(const UaLearnPersist *rooms, size_t room_cou
       continue;
     const size_t bi = find_binding_index_(e.node_index, e.zone_index);
     if (bi < zone_count_)
-      zones_[bi].ua_own_w_per_k = e.own_w_per_k;
+      live_[bi].ua_own_w_per_k = e.own_w_per_k;
   }
   refresh_all_room_physics_aggregates();
 }
@@ -1483,7 +1483,7 @@ size_t HouseModel::close_ua_day(UaDayResult *out, size_t capacity, bool learn) {
                               ? zones_[z].v6_area_m2 / room.total_area_m2
                               : 1.0f;
       zones_[z].ua_learned_w_per_k = blended * share;
-      zones_[z].ua_own_w_per_k = blended * share;
+      live_[z].ua_own_w_per_k = blended * share;
       zones_[z].ua_confidence = conf;
       zones_[z].ua_observed_days = days;
       const float loop_prior =

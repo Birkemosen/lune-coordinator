@@ -24,6 +24,8 @@ enum Key : uint8_t {
   ASGARD_MSG,
   ODIN_TITLE,
   ODIN_MSG,
+  REGISTRY_TITLE,
+  REGISTRY_MSG,
   ROOM_TITLE,
   ROOM_MSG,
   KEY_COUNT,
@@ -47,6 +49,8 @@ static const char *const DA[KEY_COUNT] = {
     "Touch har ikke haft forbindelse til Asgard i over 10 minutter. Hustemperaturen når ikke frem til varmepumpen.",
     "Odin svarer ikke",
     "Touch har ikke haft forbindelse til Odin i over 30 minutter. Varmeplanen bliver ikke opdateret.",
+    "Touch kan ikke læse det gemte rumregister",
+    "Det gemte register med rum og kredse har et andet format end denne firmware, så Touch kører uden rum og styrer ikke varmen. Registret er ikke overskrevet; installér den firmware, der skrev det.",
     "{room} når ikke sin temperatur",
     "{room} har ikke nået {target} °C i 24 timer (højst {max} °C).",
 };
@@ -70,6 +74,8 @@ static const char *const EN[KEY_COUNT] = {
     "Touch has had no contact with Asgard for more than 10 minutes. The house temperature does not reach the heat pump.",
     "Odin is not answering",
     "Touch has had no contact with Odin for more than 30 minutes. The heating plan is not updated.",
+    "Touch cannot read its stored room registry",
+    "The stored registry of rooms and loops has a different format than this firmware, so Touch runs without rooms and does not control the heat. The registry is not overwritten; install the firmware that wrote it.",
     "{room} is not reaching its temperature",
     "{room} has not reached {target} °C in 24 hours (highest {max} °C).",
 };

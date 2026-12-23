@@ -2,6 +2,7 @@
 #include "room_physics.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1905,6 +1906,53 @@ static void test_calibration_uses_default_priors() {
   expect(std::fabs(model.calibration_target_hl_w_per_k() - 23.0f) < 0.01f, "calibration: target adds gains / reference dT");
 }
 
+static void test_persisted_layout_matches_e1a46e8() {
+  // PersistedState is stored raw in NVS. 23 Dec 2026: PR #18 put two runtime-only fields in ZoneBinding,
+  // sizeof grew 14500 -> 14596, the stored blob no longer matched and Touch booted with no rooms.
+  // These are the v15 numbers of e1a46e8 (the firmware that wrote the registries in the field). When
+  // one fails: do not edit the number, move the field out of the persisted struct, or add a version,
+  // a legacy struct and a migration (lune_touch_coordinator.cpp load_registry_stored_).
+  expect(PERSISTED_STATE_VERSION == 15, "layout: version 15");
+  expect(sizeof(PairedNode) == 236, "layout: PairedNode 236 bytes");
+  expect(sizeof(LogicalRoom) == 208, "layout: LogicalRoom 208 bytes");
+  expect(sizeof(ZoneBinding) == 356, "layout: ZoneBinding 356 bytes");
+  expect(sizeof(ZoneHistory) == 52, "layout: ZoneHistory 52 bytes (v11 blob shape)");
+  expect(sizeof(PersistedState) == 14500, "layout: PersistedState 14500 bytes");
+  expect(offsetof(PersistedState, nodes) == 20, "layout: nodes at 20");
+  expect(offsetof(PersistedState, rooms) == 964, "layout: rooms at 964");
+  expect(offsetof(PersistedState, zones) == 5956, "layout: zones at 5956");
+  expect(offsetof(ZoneBinding, floor) == 220, "layout: ZoneBinding.floor at 220");
+  expect(offsetof(ZoneBinding, ua_prior_w_per_k) == 276, "layout: ZoneBinding.ua_prior at 276");
+  expect(offsetof(ZoneBinding, ua_observed_days) == 292, "layout: ZoneBinding.ua_observed_days at 292");
+  expect(offsetof(ZoneBinding, v6_data_revision) == 296, "layout: ZoneBinding.v6_data_revision at 296");
+  expect(offsetof(ZoneBinding, ble_mac) == 302, "layout: ZoneBinding.ble_mac at 302");
+  expect(offsetof(ZoneBinding, sensor_id) == 320, "layout: ZoneBinding.sensor_id at 320");
+  expect(offsetof(ZoneBinding, group_id) == 338, "layout: ZoneBinding.group_id at 338");
+
+  // The runtime UA state (scope, Touch's own share) never reaches the persisted bytes.
+  FloorMirror floor{};
+  floor.unset = false;
+  std::strncpy(floor.slab_type, "cast_concrete", sizeof(floor.slab_type) - 1);
+  std::strncpy(floor.covering, "tile_stone", sizeof(floor.covering) - 1);
+  HouseModel m;
+  m.upsert_node("v6-a", "a.local", "", "lune-v6", "1.0", NodeTrust::TRUSTED);
+  m.bind_zone("repo", "Stue", 0, 3);
+  m.apply_v6_physics_mirror(0, 3, 0x0C, 24.5f, floor, 23.7f, 20.0f, 20.0f, 0.9f, 20, 1, "", "", "g", nullptr, 1);
+  static PersistedState before, after;
+  before = PersistedState{};
+  after = PersistedState{};
+  expect(m.export_state(&before), "layout: export before");
+  m.apply_v6_physics_mirror(0, 3, 0x0C, 24.5f, floor, 23.7f, 20.0f, 20.0f, 0.9f, 20, 1, "", "", "g", nullptr, 2);
+  expect(m.zone_ua_scope(0) == 2, "layout: runtime ua_scope set");
+  expect(m.export_state(&after), "layout: export after");
+  expect(std::memcmp(&before, &after, sizeof(before)) == 0, "layout: ua_scope is not in the persisted bytes");
+
+  // A registry written by e1a46e8 (same bytes) imports without loss.
+  HouseModel loaded;
+  expect(loaded.import_state(after), "layout: v15 blob imports");
+  expect(loaded.node_count() == 1 && loaded.zone_count() == 1, "layout: nodes and zones kept");
+}
+
 int main() {
   test_node_staleness();
   test_update_node_host_keeps_identity();
@@ -1937,6 +1985,7 @@ int main() {
   test_motor_fault_state();
   test_motor_fault_leaves_strategy();
   test_group_ua_scope();
+  test_persisted_layout_matches_e1a46e8();
   test_ua_learning_persists();
   test_same_node_merge_rejected();
   test_ua_physics_mirror_and_index_room();

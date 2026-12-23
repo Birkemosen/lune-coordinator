@@ -1145,6 +1145,8 @@
   "problem.asgard.msg": "Touch har ikke haft forbindelse til Asgard i over 10 minutter. Hustemperaturen når ikke frem til varmepumpen.",
   "problem.odin.title": "Odin svarer ikke",
   "problem.odin.msg": "Touch har ikke haft forbindelse til Odin i over 30 minutter. Varmeplanen bliver ikke opdateret.",
+  "problem.registry.title": "Touch kan ikke læse det gemte rumregister",
+  "problem.registry.msg": "Det gemte register med rum og kredse har et andet format end denne firmware, så Touch kører uden rum og styrer ikke varmen. Registret er ikke overskrevet; installér den firmware, der skrev det.",
   "problem.room.title": "{room} når ikke sin temperatur",
   "problem.room.msg": "{room} har ikke nået {target} °C i 24 timer (højst {max} °C).",
   "hist.r48": "48 t",

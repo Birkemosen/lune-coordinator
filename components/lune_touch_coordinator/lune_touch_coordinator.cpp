@@ -147,6 +147,9 @@ static_assert(REGISTRY_CHUNK_COUNT <= sizeof(REGISTRY_CHUNK_KEYS) / sizeof(REGIS
 static constexpr size_t PERSISTED_LEDGER_RECORDS = 4;
 static bool touch_registry_partition_ready_ = false;
 static bool dedicated_touch_registry_valid_ = false;
+// A registry is stored but this firmware could not read it (layout, magic or version). Touch then
+// runs without rooms; save_registry_() must not replace the stored one with the empty model.
+static bool touch_registry_rejected_ = false;
 
 // LVGL's built-in Montserrat fonts include the Font Awesome symbols below,
 // but not arbitrary Unicode arrows, geometric circles, or middle dots. Keep
@@ -1672,6 +1675,10 @@ struct PersistedUaLearn {
   ::lune_touch::HouseModel::UaLearnPersist rooms[::lune_touch::MAX_HOUSE_ROOMS]{};
   ::lune_touch::HouseModel::UaOwnPersist own[::lune_touch::MAX_HOUSE_ZONES]{};
 };
+// Stored raw under NVS "ua_learn" (magic + UA_LEARN_VERSION): change the layout, bump the version.
+static_assert(sizeof(::lune_touch::HouseModel::UaLearnPersist) == 40, "UaLearnPersist layout changed: bump UA_LEARN_VERSION");
+static_assert(sizeof(::lune_touch::HouseModel::UaOwnPersist) == 8, "UaOwnPersist layout changed: bump UA_LEARN_VERSION");
+static_assert(sizeof(PersistedUaLearn) == 1164, "PersistedUaLearn layout changed: bump UA_LEARN_VERSION");
 
 void json_escape_(const char *src, char *out, size_t out_len) {
   if (out_len == 0)
@@ -2025,7 +2032,7 @@ void LuneTouchCoordinator::setup() {
                 static_cast<unsigned long>(boot_id_));
   load_forecast_cache_();
   log_event_("info", "boot", "coordinator ready");
-  if (!loaded_registry)
+  if (!loaded_registry && !touch_registry_rejected_)
     ESP_LOGI(TAG, "No persisted Touch registry; waiting for dashboard pairing");
   ESP_LOGI(TAG, "Lune Touch coordinator model ready");
   ESP_LOGI(TAG, "  stale_after=%ums max_nodes=%u ledger_capacity=%u",
@@ -6255,6 +6262,32 @@ bool LuneTouchCoordinator::renew_authority_lease_() {
   }
   const auto strategy = model_.strategy_snapshot();
   degraded = !strategy.has_physical_temperature;
+  // No usable house temperature (no rooms, a rejected registry, every room stale) for this long: Touch
+  // cannot feed Asgard's virtual thermostat, whose input would stay frozen while Touch kept the lease.
+  // It stops renewing, so V6-A's fallback publishes its own real temperature after the lease and guard.
+  static constexpr uint32_t NO_TEMPERATURE_RELEASE_MS = 10UL * 60UL * 1000UL;
+  static uint32_t no_temperature_since_ms = 0;
+  bool release_lease = false;
+  {
+    const uint32_t now = esphome::millis();
+    if (!degraded) {
+      no_temperature_since_ms = 0;
+    } else {
+      if (no_temperature_since_ms == 0)
+        no_temperature_since_ms = now == 0 ? 1 : now;
+      release_lease = now - no_temperature_since_ms >= NO_TEMPERATURE_RELEASE_MS;
+    }
+  }
+  if (release_lease) {
+    authority_last_renew_ms_ = esphome::millis();
+    authority_expires_at_ms_ = 0;
+    std::strncpy(authority_state_, "no_publisher", sizeof(authority_state_) - 1);
+    std::strncpy(authority_reason_, "no usable house temperature; lease released for V6 fallback",
+                 sizeof(authority_reason_) - 1);
+    give_state_lock_();
+    log_event_("warn", "authority", "no usable house temperature for 10 min; lease released for V6 fallback");
+    return false;
+  }
   char control_mode[16]{};
   std::strncpy(control_mode, v6_control_mode_, sizeof(control_mode) - 1);
   give_state_lock_();
@@ -8130,7 +8163,34 @@ bool LuneTouchCoordinator::send_v6_setpoint_command_(const ::lune_touch::PairedN
   return false;
 }
 
+namespace {
+// True when the registry namespace holds registry data (any chunk, or the old single blob), whether
+// or not this firmware understands it.
+bool stored_registry_present_() {
+  nvs_handle_t handle;
+  if (open_touch_registry_nvs_(NVS_READONLY, &handle) != ESP_OK)
+    return false;
+  size_t len = 0;
+  const bool present = nvs_get_blob(handle, REGISTRY_CHUNK_KEYS[0], nullptr, &len) == ESP_OK ||
+                       nvs_get_blob(handle, "registry", nullptr, &len) == ESP_OK;
+  nvs_close(handle);
+  return present;
+}
+}  // namespace
+
 bool LuneTouchCoordinator::load_registry_() {
+  touch_registry_rejected_ = false;
+  if (load_registry_stored_())
+    return true;
+  if (stored_registry_present_()) {
+    touch_registry_rejected_ = true;
+    ESP_LOGE(TAG, "Stored Touch registry was REJECTED (layout/version not understood by this firmware). "
+                  "Touch runs without rooms and will not overwrite it; flash the firmware that wrote it.");
+  }
+  return false;
+}
+
+bool LuneTouchCoordinator::load_registry_stored_() {
   // Prefer PSRAM: sizeof(PersistedState) grew with physics mirroring and must
   // not permanently occupy internal DRAM (.bss).
   static ::lune_touch::PersistedState *state_ptr = nullptr;
@@ -8719,6 +8779,12 @@ bool LuneTouchCoordinator::load_registry_() {
 
 void LuneTouchCoordinator::save_registry_() {
   static bool registry_namespace_ready = false;
+  if (touch_registry_rejected_) {
+    // The stored registry was not understood at boot: the model is empty or partial, and the
+    // first save would erase the namespace and replace the stored rooms with it.
+    ESP_LOGE(TAG, "Not saving the Touch registry: the stored one was rejected at boot and is kept as is");
+    return;
+  }
   if (!take_state_lock_(250)) {
     ESP_LOGW(TAG, "Could not lock registry for save");
     return;
@@ -10495,7 +10561,7 @@ bool LuneTouchCoordinator::poll_node_groups_(size_t node_index, const ::lune_tou
               z->node_index, z->zone_index, z->exterior_walls, z->v6_area_m2, z->floor,
               z->ua_prior_w_per_k, z->ua_learned_w_per_k, z->ua_effective_w_per_k,
               z->ua_confidence, z->ua_observed_days, z->v6_data_revision, mac,
-              z->sensor_id, z->group_id, nullptr, z->ua_scope);
+              z->sensor_id, z->group_id, nullptr, model_.zone_ua_scope(zi));
         }
         const auto *room = model_.room_by_id(z->room_id);
         if (room != nullptr && !include) {
@@ -19665,6 +19731,14 @@ void LuneTouchCoordinator::run_problems_(uint32_t now_ms) {
     const bool down = watched && silent_for(odin_last_ok_ms_) >= ODIN_SILENT_MS;
     const pr::Edge e = tr.update("connectivity.odin", "connectivity", pr::Severity::Warning, down, !down, now_ms, 0);
     texts(tx::ODIN_TITLE, tx::ODIN_MSG, nullptr, nullptr, 0);
+    handle(e, "");
+  }
+
+  {
+    // The stored registry was not understood at boot: Touch runs without rooms (see load_registry_).
+    const bool bad = touch_registry_rejected_;
+    const pr::Edge e = tr.update("connectivity.registry", "connectivity", pr::Severity::Error, bad, !bad, now_ms, 0);
+    texts(tx::REGISTRY_TITLE, tx::REGISTRY_MSG, nullptr, nullptr, 0);
     handle(e, "");
   }
 

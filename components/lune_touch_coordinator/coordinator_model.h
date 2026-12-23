@@ -157,12 +157,6 @@ struct ZoneBinding {
   float ua_effective_w_per_k{0.0f};
   float ua_confidence{0.0f};
   uint16_t ua_observed_days{0};
-  // Runtime-only (docs/ua_scope_contract.md): what V6's learned UA for this loop means.
-  // 0 = V6 reports no ua_scope (old firmware), 1 = "loop", 2 = "group" (the sync group's total).
-  uint8_t ua_scope{0};
-  // Runtime-only: Touch's own learned share of this loop (its daily learning). V6's value is
-  // mirrored over ua_learned_w_per_k on every poll; this one is kept for groups.
-  float ua_own_w_per_k{0.0f};
   uint32_t v6_data_revision{0};
   bool physics_conflict{false};
   bool walls_from_v6{false};
@@ -246,6 +240,13 @@ struct ZoneLiveState {
   bool heat_demand_fresh{false};
   // Runtime-only floor response time from V6 (learned, else its build prior); 0 = unknown.
   float floor_lag_h{0.0f};
+  // Runtime-only (docs/ua_scope_contract.md): what V6's learned UA for this loop means.
+  // 0 = V6 reports no ua_scope (old firmware), 1 = "loop", 2 = "group" (the sync group's total).
+  // Kept out of ZoneBinding: that struct is stored raw in PersistedState (layout test pins it).
+  uint8_t ua_scope{0};
+  // Runtime-only: Touch's own learned share of this loop (its daily learning, stored in NVS
+  // "ua_learn"). V6's value is mirrored over ua_learned_w_per_k on every poll; this one is kept for groups.
+  float ua_own_w_per_k{0.0f};
   // Runtime-only V6 motor fault (GET /api/v1/zones/{n} → motor.fault, anything but NONE).
   bool motor_fault{false};
   uint32_t motor_fault_ms{0};  // when it was last read (0 = never)
@@ -448,6 +449,18 @@ struct PersistedState {
   LogicalRoom rooms[MAX_HOUSE_ROOMS]{};
   ZoneBinding zones[MAX_HOUSE_ZONES]{};
 };
+
+// PersistedState is stored raw in NVS (chunks registry_a..): the in-memory layout IS the file format.
+// Adding, removing or reordering a field of PairedNode / LogicalRoom / ZoneBinding / PersistedState
+// makes the stored blob unreadable ("total != sizeof": Touch boots with no rooms). Runtime-only
+// data belongs in ZoneLiveState / HouseModel, not here. A change here needs a new
+// PERSISTED_STATE_VERSION, a legacy struct and a migration in load_registry_stored_().
+// The numbers are the v15 layout of e1a46e8 (the firmware that wrote the registries in the field).
+static_assert(PERSISTED_STATE_VERSION == 15, "PersistedState version changed: add a migration and update the layout pins");
+static_assert(sizeof(PairedNode) == 236, "PairedNode is persisted raw: layout changed without a migration");
+static_assert(sizeof(LogicalRoom) == 208, "LogicalRoom is persisted raw: layout changed without a migration");
+static_assert(sizeof(ZoneBinding) == 356, "ZoneBinding is persisted raw: layout changed without a migration");
+static_assert(sizeof(PersistedState) == 14500, "PersistedState is persisted raw: layout changed without a migration");
 
 struct PersistedLedger {
   uint32_t magic{PERSISTED_LEDGER_MAGIC};
@@ -761,6 +774,8 @@ class HouseModel {
   bool has_zone_binding(size_t node_index, size_t zone_index) const;
   /// Index of the loop's binding (zone_count() when unbound) and its own fault flag, ignoring age.
   size_t binding_index(size_t node_index, size_t zone_index) const { return find_binding_index_(node_index, zone_index); }
+  uint8_t zone_ua_scope(size_t index) const { return index < zone_count_ ? live_[index].ua_scope : 0; }
+  float zone_ua_own_w_per_k(size_t index) const { return index < zone_count_ ? live_[index].ua_own_w_per_k : 0.0f; }
   bool zone_motor_fault_flag(size_t index) const { return index < zone_count_ && live_[index].motor_fault; }
   /// The loop, or any member of its V6 sync group, has a motor fault read within MOTOR_FAULT_FRESH_MS.
   /// A faulted valve cannot deliver heat or close, so the room is left out of preload, slab charge,
