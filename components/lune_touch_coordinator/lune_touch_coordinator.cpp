@@ -3866,6 +3866,7 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   int pre_peak_in_h = -1;
   int pre_start_in_h = -1;
   float pre_share = NAN;
+  float cold_area_share = NAN;   // the coldest room's floor area share of the house
   float coldest = NAN, house_c = NAN, band_floor_c = NAN, house_target_c = NAN;
   int charge_rooms = 0, all_rooms = 0;
   // Warm-ups the user started (room sheet or HA): each room's deficit and floor lag.
@@ -3947,6 +3948,7 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
       return d.any_fresh && lune_touch_odin::loop_saturated(d.opening_ratio, d.saturated_s);
     };
     cold_saturated = saturated(coldest_room_id_);
+    cold_area_share = model_.room_area_share(coldest_room_id_);
     for (size_t i = 0; i < model_.zone_count() && coldest_room_id_[0] != '\0'; i++) {
       const auto *z = model_.zone(i);
       const auto *h = model_.zone_history(i);
@@ -4050,12 +4052,14 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     diag.on_odin = has_cold_fc && cold_fc.on_odin;
     diag.saturated = cold_saturated;
     float lag_floor_share = 1.0f;
-    if (has_cold_fc && cold_saturated && std::isfinite(cold_fc.share) && cold_fc.share > 0.0f) {
+    if (cold_saturated && std::isfinite(cold_area_share) && cold_area_share > 0.0f) {
       // A fully open loop gets warmer water, not more flow: the share lift plus a bounded
-      // bonus (odin_comfort.h saturated_share_lift_c), the floor moved by the share only.
-      c = lune_touch_odin::saturated_share_lift_c(house_c, band_floor_c, coldest, COMFORT_BAND_C, cold_fc.share, params);
-      lag_floor_share = lune_touch_odin::floor_share_for(cold_fc.share);
-      diag.share = cold_fc.share;
+      // bonus (odin_comfort.h saturated_share_lift_c), the floor moved by the room's floor
+      // area share of the house, not its 72 h heat share (that was 0.665 for Stue, 0.185 by
+      // area, because its valves were open while others were shut). Unknown area: full lift.
+      c = lune_touch_odin::saturated_share_lift_c(house_c, band_floor_c, coldest, COMFORT_BAND_C, cold_area_share, params);
+      lag_floor_share = lune_touch_odin::floor_share_for(cold_area_share);
+      diag.share = cold_area_share;
     } else if (has_cold_fc && !cold_saturated) {
       const float lack = lune_touch_odin::forecast_shortfall_c(cold_fc.expected, 24, lag_len + lune_touch_odin::COLD_DEFER_MAX_H,
                                                               cold_fc.target_c, COMFORT_BAND_C);

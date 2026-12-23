@@ -2,6 +2,9 @@
 
 ## Unreleased (for v1.0.0)
 
+### A few cold rooms on saturated loops lift Odin's band by their floor area share
+- A cold-room call whose loops are fully open lifted the whole house band by the full 1.5 K, also for a few rooms (23 Dec 2026: Stue and Stue Repo, 2 of 12 zones, band +1.5 °C for 09–16, about 35 kWh of Odin's plan heating the house 0.9 °C above target). The lift is now the room's share of the house plus at most 0.5 K for warmer water, and the band's floor moves by that share. The share is the room's floor area share of the house (all its loops, 49 of 265 m² = 0.185 for Stue), not its 72 h heat share, which was 0.665 because its valves were open while others were shut; with no known area the full lift is kept. 23 Dec gives about 0.8 K. A house where many rooms are cold still gets the full lift. A forecast-based lift of a loop that is not saturated and warm-ups started by hand are unchanged; `demand.forecast.share` shows the share used.
+
 ### Touch boots with its rooms again, and a registry it cannot read is never overwritten
 - 23 Dec 2026: the previous release added two runtime-only fields to the zone record that is stored raw in NVS. The record grew from 356 to 360 bytes, the stored registry no longer matched, and Touch booted with no rooms and no zones; with no rooms it stopped writing the house temperature to Asgard. The fields now live in the runtime state (`ZoneLiveState`), so the stored layout is again the one of e1a46e8 (v15, 14500 bytes) and a rollback stays possible. Touch's own learned shares still come from NVS `weather/ua_learn`.
 - A host test and `static_assert`s pin the stored sizes and offsets (`PersistedState`, `ZoneBinding`, `LogicalRoom`, `PairedNode`, and the `ua_learn` blob); a layout change without a version and a migration no longer compiles.

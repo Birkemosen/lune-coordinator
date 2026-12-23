@@ -212,6 +212,13 @@ int main() {
       assert(l < p.max_lift_c - 0.5f);
       assert(std::fabs(saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 0.7f, p) - p.max_lift_c) < 1e-3f);
       assert(std::fabs(saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 1.0f, p) - p.max_lift_c) < 1e-3f);
+      // The share used is the floor area share (49 of 265 m2 = 0.185), not the 72 h heat share
+      // (0.665, valves open while others were shut): 0.8 K against the full 1.5 K.
+      const float by_area = saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 49.0f / 265.0f, p);
+      const float by_heat = saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 0.665f, p);
+      assert(std::fabs(by_area - 0.8f) < 0.03f);
+      assert(std::fabs(by_heat - p.max_lift_c) < 1e-3f);
+      assert(floor_share_for(49.0f / 265.0f) < 0.4f && floor_share_for(0.665f) == 1.0f);
       // Never above the full cold-call lift; unknown share: the full lift as before.
       assert(saturated_share_lift_c(21.4f, 22.0f, 0.8f, 0.5f, 0.1f, p) <= cold_call_lift_c(21.4f, 22.0f, 0.8f, 0.5f, p) + 1e-4f);
       assert(std::fabs(saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, NAN, p) - p.max_lift_c) < 1e-3f);

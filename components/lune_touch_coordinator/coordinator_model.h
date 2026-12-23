@@ -648,6 +648,9 @@ class HouseModel {
   float ua_prior_sum_included_w_per_k() const;
   float c_slab_sum_included_kwh_per_k() const;
   float area_sum_included_m2() const;
+  /// The room's floor area (all its loops) of the included rooms' area; NAN when the room is
+  /// unknown or left out of the house, or no area is known.
+  float room_area_share(const char *room_id) const;
   void set_odin_heat_loss_w_per_k(float value) { odin_heat_loss_w_per_k_ = value; }
   void set_odin_tau_h(float value) { odin_tau_h_ = value; }
   float odin_heat_loss_w_per_k() const { return odin_heat_loss_w_per_k_; }
