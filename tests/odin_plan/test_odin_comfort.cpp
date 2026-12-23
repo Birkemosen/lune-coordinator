@@ -203,6 +203,27 @@ int main() {
     assert(fast.skip_mask == 0);
     // Deferring (defer_before): a window that starts in the day's dearest hours leaves
     // them to cheaper lifted hours after, up to a third of the window, never past the need.
+    // Saturated loops with a few cold rooms (23 Dec 2026): Stue + Stue Repo, 2 of 12 zones,
+    // 2.2 K behind in a house at 21.4 under its floor 22.0: share lift 0.28 (min 0.3) + 0.5 K for
+    // warmer water, 0.8 K instead of the full 1.5 K; many cold rooms still get the full lift.
+    {
+      const float l = saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 2.0f / 12.0f, p);
+      assert(std::fabs(l - 0.8f) < 0.03f);
+      assert(l < p.max_lift_c - 0.5f);
+      assert(std::fabs(saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 0.7f, p) - p.max_lift_c) < 1e-3f);
+      assert(std::fabs(saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, 1.0f, p) - p.max_lift_c) < 1e-3f);
+      // Never above the full cold-call lift; unknown share: the full lift as before.
+      assert(saturated_share_lift_c(21.4f, 22.0f, 0.8f, 0.5f, 0.1f, p) <= cold_call_lift_c(21.4f, 22.0f, 0.8f, 0.5f, p) + 1e-4f);
+      assert(std::fabs(saturated_share_lift_c(21.4f, 22.0f, 2.2f, 0.5f, NAN, p) - p.max_lift_c) < 1e-3f);
+      // 28 Nov 2026 Soveværelse: 1.1 K behind, saturated (share 1/12) in a house 0.2 above its
+      // floor: still lifted well above the minimum (0.2 + 0.05 + 0.5), not left waiting.
+      const float sov = saturated_share_lift_c(21.7f, 21.5f, 1.1f, 0.5f, 1.0f / 12.0f, p);
+      assert(sov >= 0.7f && sov <= cold_call_lift_c(21.7f, 21.5f, 1.1f, 0.5f, p));
+      // 28 Nov Stue Repo group 1.75 K behind, house 0.23 above its floor, share 0.3: more than
+      // the share alone, less than the full 1.48 K.
+      const float grp = saturated_share_lift_c(21.84f, 21.61f, 1.75f, 0.5f, 0.3f, p);
+      assert(grp > share_lift_c(21.84f, 21.61f, 1.25f, 0.3f, p) && grp < 1.48f);
+    }
     float eve[24];
     for (int k = 0; k < 24; k++) eve[k] = 0.30f;
     eve[0] = 0.43f; eve[1] = 0.39f;   // 20:00 and 21:00 dearest, now = 20

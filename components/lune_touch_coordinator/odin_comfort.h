@@ -485,13 +485,35 @@ inline float share_lift_c(float house_c, float band_floor_c, float shortfall_c, 
 /// A loop V6 has held fully open for half an hour takes no more water: the room's forecast,
 /// which shares the house's heat out to the open loops, then promises more than reaches
 /// it, and only a warmer flow helps. A lagging room on such a loop lifts by its own
-/// deficit (cold_call_lift_c / the held demand), not by forecast × share (night to 28 Nov
+/// deficit, bounded by their share (saturated_share_lift_c), not by forecast × share (night to 28 Nov
 /// 2026: Stue at 100 % from 20 to 07, forecast lack 0, lift 0.3 K; Stue 21.4 → 20.3 while
 /// the flow stayed at 29–34 °C of Asgard's 37).
 static constexpr float SATURATED_OPENING = 0.95f;
 static constexpr uint32_t SATURATED_MIN_S = 1800;
 inline bool loop_saturated(float opening_ratio, uint32_t saturated_s) {
   return opening_ratio >= SATURATED_OPENING && saturated_s >= SATURATED_MIN_S;
+}
+
+/// A saturated loop takes no more flow, only warmer water, so a few cold rooms on such
+/// loops still justify some lift beyond their share, but a bounded one: the share lift
+/// (share_lift_c on the deficit less the band) plus at most SATURATED_WARMER_C for the
+/// warmer water, never more than the full cold-call lift. 23 Dec 2026: Stue and Stue Repo
+/// (2 of 12 zones, 1.7 K shortfall, loops at 100 %) moved the whole house band 1.5 K and
+/// Odin planned about 35 kWh to heat the house 0.9 K above target; this gives 0.8 K. A house
+/// where many rooms are cold (share about 0.6 and up) still gets the full lift.
+static constexpr float SATURATED_WARMER_C = 0.5f;
+inline float saturated_share_lift_c(float house_c, float band_floor_c, float deficit_c, float band_c, float share,
+                                    const LiftParams &p) {
+  const float full = cold_call_lift_c(house_c, band_floor_c, deficit_c, band_c, p);
+  if (!std::isfinite(deficit_c) || !std::isfinite(share) || !(share > 0.0f))
+    return full;
+  const float shortfall = std::max(0.0f, deficit_c - band_c);
+  const float s = std::min(share, 1.0f);
+  const float bonus = std::min(SATURATED_WARMER_C, (1.0f - s) * shortfall);
+  const float share_lift = share_lift_c(house_c, band_floor_c, shortfall, s, p);
+  if (!std::isfinite(share_lift))
+    return full;
+  return std::clamp(std::min(full, share_lift + bonus), p.min_lift_c, p.max_lift_c);
 }
 
 /// When a cold-room call that is not urgent starts: the hour s in 0..max_defer_h whose

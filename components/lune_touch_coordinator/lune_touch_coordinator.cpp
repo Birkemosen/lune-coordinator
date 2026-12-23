@@ -4038,7 +4038,8 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
   // behind with its loop fully open got the full 1.4 K for 3 h; Odin planned 7.5 kW and
   // the house took 69 kWh overnight while Laura rose 0.4 °C.)
   // A room whose loop is fully open gets no share of more heat, only a warmer flow: it
-  // lifts by its deficit as without a forecast (loop_saturated).
+  // lifts by its share plus a bounded bonus for warmer water (saturated_share_lift_c), no
+  // longer by the whole deficit (23 Dec 2026: 2 of 12 zones moved the house band 1.5 K).
   const int lag_len = lune_touch_odin::lag_end_in_h(lag_floor_h);
   LiftForecastDiag diag{};
   lune_touch_odin::Lift lag{};
@@ -4048,7 +4049,14 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     diag.has_forecast = has_cold_fc;
     diag.on_odin = has_cold_fc && cold_fc.on_odin;
     diag.saturated = cold_saturated;
-    if (has_cold_fc && !cold_saturated) {
+    float lag_floor_share = 1.0f;
+    if (has_cold_fc && cold_saturated && std::isfinite(cold_fc.share) && cold_fc.share > 0.0f) {
+      // A fully open loop gets warmer water, not more flow: the share lift plus a bounded
+      // bonus (odin_comfort.h saturated_share_lift_c), the floor moved by the share only.
+      c = lune_touch_odin::saturated_share_lift_c(house_c, band_floor_c, coldest, COMFORT_BAND_C, cold_fc.share, params);
+      lag_floor_share = lune_touch_odin::floor_share_for(cold_fc.share);
+      diag.share = cold_fc.share;
+    } else if (has_cold_fc && !cold_saturated) {
       const float lack = lune_touch_odin::forecast_shortfall_c(cold_fc.expected, 24, lag_len + lune_touch_odin::COLD_DEFER_MAX_H,
                                                               cold_fc.target_c, COMFORT_BAND_C);
       const float s = lune_touch_odin::share_lift_c(house_c, band_floor_c, lack, cold_fc.share, params);
@@ -4067,7 +4075,7 @@ lune_touch_odin::Lift LuneTouchCoordinator::compute_odin_lift_(uint8_t now_hour,
     const int s0 = urgent ? 0 : lune_touch_odin::cold_call_start_in_h(price_rel, 24, len);
     lag = lune_touch_odin::make_lift(now_hour, s0, s0 + len, c, params);
     if (lag.active())
-      lag.floor_share = 1.0f;
+      lag.floor_share = lag_floor_share;
   } else if (held > 0.0f) {
     // A lagging room the forecast already sees back in its band needs no lift.
     const float lack = has_lag_fc && !lag_saturated ? lune_touch_odin::forecast_shortfall_c(lag_fc.expected, 24, lag_len,
